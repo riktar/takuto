@@ -35,7 +35,7 @@ test('a missing report is distinct from reported zeros and a missing total is no
 test('cancelling outstanding tasks does not erase a finished generation report', async t => {
   const disk = await volume(t), store = new RunStore(disk.assigned);
   try {
-    const id = store.start('mixed','{}',() => true,'fixture-model')!.snapshot.id;
+    const id = store.startResponse('mixed',{body:{model:'fixture-model',input:'hello'},model:'fixture-model',agentId:'writer',text:'hello'},()=>{})!.snapshot.id;
     store.tasks.enqueue(id,null,1);
     assert.ok(store.finish(id,'completed',{costUsd:0}));
     assert.equal(store.cancel(id)?.status,'cancelled');

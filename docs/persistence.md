@@ -16,7 +16,7 @@ For a Responses request or a generate or turn command the acceptance transaction
 
 At HTTP startup, only generations still marked active are marked failed. A crash can happen on either side of a billable provider call, so recovery preserves the confirmed prefix and never reissues the request. Older opaque commands have no marker and are never interpreted as unfinished generation.
 
-The Responses admission also records the configured model and creation timestamp in `response_info` under the same transaction. Its output is a projection of committed assistant deltas, not a second copy. Native-only runs have no response metadata.
+The Responses admission also records the configured model and creation timestamp in `response_info` under the same transaction. Its output is a projection of committed assistant deltas, not a second copy. The run ID also identifies its row in `session_turns`; this is the response-to-session mapping. The immutable Responses command contains the original body for workspace-wide retry comparison and the normalized final user text for history. Resolved agent context is not part of that command. Native-only runs have no response metadata. Pre-session responses keep their metadata but have no session binding; upgrades do not invent one.
 
 ## Conversation sessions
 

@@ -19,15 +19,15 @@ export async function volume(t: TestContext) {
   const assigned=join(directory,'workspaces','ws-red');
   await mkdir(assigned,{recursive:true});
   const access=join(directory,'access.json');
-  await writeFile(access,JSON.stringify({workspaces:{red:{},blue:{}},clients:[['alice','red'],['bob','blue'],['multi','red','blue']].map(([client,...workspaces])=>({tokenSha256:createHash('sha256').update('fixture-'+client).digest('hex'),workspaces}))}));
+  await writeFile(access,JSON.stringify({workspaces:{red:{responsesAgentId:'writer'},blue:{responsesAgentId:'editor'}},clients:[['alice','red'],['bob','blue'],['multi','red','blue']].map(([client,...workspaces])=>({tokenSha256:createHash('sha256').update('fixture-'+client).digest('hex'),workspaces}))}));
   const processes = new Set<() => Promise<void>>();
   t.after(async () => {
     await Promise.all([...processes].map(stop => stop()));
     await rm(directory, {recursive: true, force: true, maxRetries: 3});
   });
-  return {directory, assigned, async start(simulateGeneration = false, command = 'serve-reference') {
+  return {directory, assigned, async start(simulateGeneration = false, command = 'serve-reference', entrypoint = 'src/cli.tsx') {
     const preload = simulateGeneration ? ['--import=./test/simulated-upstream.mjs'] : [];
-    const server = spawn(process.execPath, ['--import=tsx', ...preload, 'src/cli.tsx', command], {
+    const server = spawn(process.execPath, ['--import=tsx', ...preload, entrypoint, command], {
       cwd: new URL('../', import.meta.url), stdio: ['ignore', 'pipe', 'inherit', 'ipc'],
       env: {...process.env, TAKUTO_ACCESS_FILE:access, TAKUTO_PORT: '0', TAKUTO_DATA_DIR: directory, TAKUTO_PROVIDER: simulateGeneration ? 'openrouter' : '', TAKUTO_MODEL: 'fixture-model', OPENROUTER_API_KEY: 'fixture-only'},
     });

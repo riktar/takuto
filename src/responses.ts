@@ -4,6 +4,7 @@ import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {GenerationDisabled, type Generations} from './generation.js';
 import type {ModelProvider, ModelRequest} from './model.js';
+import {MissingResponseAgent, SessionBusy, UnknownSession} from './session-turn.js';
 import type {RunStore} from './run-store.js';
 
 export function responseError(status: number, message: string, param: string | null = null, code: string | null = null) {
@@ -12,7 +13,7 @@ export function responseError(status: number, message: string, param: string | n
 }
 
 class InvalidField extends Error {
-  constructor(readonly param: string) { super(`Invalid or unsupported field: ${param}`); }
+  constructor(readonly param: string, message = `Invalid or unsupported field: ${param}`) { super(message); }
 }
 
 function record(value: unknown): value is Record<string,unknown> {
@@ -40,9 +41,13 @@ function message(item: unknown, index: number): ModelRequest['messages'][number]
   }).join('');
   return {role,text};
 }
-function translate(body: Record<string,unknown>): ModelRequest {
+function translate(body: Record<string,unknown>) {
   if (record(body.text) && Object.hasOwn(body.text,'format')) throw new InvalidField('text.format');
-  fields(body,['model','input','instructions','max_output_tokens','stream']);
+  fields(body,['model','input','instructions','max_output_tokens','stream','store','previous_response_id']);
+  if (body.store === false) throw new InvalidField('store','Unpersisted responses are not supported');
+  if (body.store !== undefined && body.store !== true) throw new InvalidField('store');
+  const previousId = body.previous_response_id;
+  if (previousId !== undefined && (typeof previousId !== 'string' || !previousId)) throw new InvalidField('previous_response_id');
   if (typeof body.model !== 'string' || !body.model) throw new InvalidField('model');
   if (body.stream !== undefined && typeof body.stream !== 'boolean') throw new InvalidField('stream');
   const limit = body.max_output_tokens === undefined ? 1024 : body.max_output_tokens;
@@ -55,15 +60,19 @@ function translate(body: Record<string,unknown>): ModelRequest {
   if (typeof body.input === 'string') messages.push({role:'user',text:body.input});
   else if (Array.isArray(body.input) && body.input.length) messages.push(...body.input.map(message));
   else throw new InvalidField('input');
-  return {messages,maxOutputTokens:limit};
+  const user = messages.findLast(item => item.role === 'user');
+  if (!user) throw new InvalidField('input','Input must include a user message');
+  return {request:{messages,maxOutputTokens:limit},text:user.text,previousId};
 }
 
 export function responsesApi(runs: RunStore, generations: Generations, provider: ModelProvider | undefined, model: string | undefined,
-  cancel: (id:string) => void, wait: (id:string,signal:AbortSignal) => Promise<void>) {
+  agentId: string | undefined, cancel: (id:string) => void, wait: (id:string,signal:AbortSignal) => Promise<void>) {
   const app = new Hono();
   app.onError((e) => {
     if (e instanceof InvalidField) return responseError(400,e.message,e.param);
-    if (e instanceof GenerationDisabled) return responseError(503,e.message);
+    if (e instanceof SessionBusy) return responseError(409,e.message);
+    if (e instanceof UnknownSession) return responseError(404,'Previous response not found','previous_response_id','previous_response_not_found');
+    if (e instanceof MissingResponseAgent || e instanceof GenerationDisabled) return responseError(503,e.message);
     return responseError(500,'Unable to process response');
   });
   app.post('/', bodyLimit({maxSize:65536,onError:() => responseError(413,'Request exceeds 64 KiB')}), async c => {
@@ -72,12 +81,12 @@ export function responsesApi(runs: RunStore, generations: Generations, provider:
     let body: unknown;
     try { body = JSON.parse(raw); } catch { return responseError(400,'Expected a JSON object'); }
     if (!record(body)) return responseError(400,'Expected a JSON object');
-    const request = translate(body);
+    const turn = translate(body);
     if (model !== undefined && body.model !== model) return responseError(404,'Model not found','model','model_not_found');
     if (!model) return responseError(503,'Generation is not configured');
     const key = c.req.header('Idempotency-Key') ?? randomUUID();
     if (!key) return responseError(400,'Empty Idempotency-Key','Idempotency-Key');
-    const admission = generations.start(key,raw,provider,() => request,model);
+    const admission = generations.startResponse(key,{...turn,body,model,agentId},provider);
     if (!admission) return responseError(409,'Key already used for another command');
     const {id} = admission.snapshot;
     if (body.stream === true) return streamResponse(c,runs,id,wait);

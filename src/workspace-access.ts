@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 
-export interface WorkspaceConfig {repository?: string; image?: string; permissions?: string[]}
+export interface WorkspaceConfig {responsesAgentId?: string; repository?: string; image?: string; permissions?: string[]}
 interface Client {tokenSha256: string; workspaces: string[]}
 interface Config {workspaces: Record<string,WorkspaceConfig>; clients: Client[]}
 
@@ -16,6 +16,7 @@ export function loadAccess(path:string | undefined) {
     const workspaces = new Map(Object.entries(config.workspaces));
     for (const [name, ws] of workspaces) {
       if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name) || !ws || typeof ws !== 'object' || Array.isArray(ws)) throw new Error();
+      if (ws.responsesAgentId !== undefined && (typeof ws.responsesAgentId !== 'string' || !ws.responsesAgentId.trim())) throw new Error();
       if (ws.repository !== undefined && (typeof ws.repository !== 'string' || !ws.repository)) throw new Error();
       if (ws.image !== undefined && (typeof ws.image !== 'string' || !/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/.test(ws.image))) throw new Error();
       if (ws.permissions !== undefined && (!Array.isArray(ws.permissions) || !ws.permissions.every(p=>typeof p==='string'))) throw new Error();

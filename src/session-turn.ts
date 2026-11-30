@@ -12,6 +12,7 @@ export type ResolveAgent = (agentId:string) => {systemPrompt?:string; memoryCont
 export class InvalidTurn extends Error {}
 export class SessionBusy extends Error {}
 export class UnknownSession extends Error {}
+export class MissingResponseAgent extends Error {}
 
 const validate = new Ajv({ownProperties:true}).compile<Turn>({
   type:'object', additionalProperties:false, required:['type','session','text','maxOutputTokens'], properties:{
@@ -53,11 +54,14 @@ export function readSession(db:DatabaseSync,id:string) {
   return {id,agentId:String(session.agentId),messages};
 }
 
-export function modelTurn(turn:Turn, history:ModelRequest['messages'], context:ReturnType<ResolveAgent>):ModelRequest {
+export function modelTurn(input:ModelRequest, history:ModelRequest['messages'], context:ReturnType<ResolveAgent>):ModelRequest {
   const instructions=[context.systemPrompt,context.memoryContext]
     .filter((text):text is string=>text!==undefined)
     .map(text=>({role:'system' as const,text}));
-  const prefix=[...instructions,...history];
-  return {messages:[...prefix,{role:'user',text:turn.text}],maxOutputTokens:turn.maxOutputTokens,
-    ...(prefix.length ? {cacheThrough:prefix.length-1} : {})};
+  const firstMessage=input.messages.findIndex(m=>m.role!=='system');
+  const split=firstMessage<0 ? input.messages.length : firstMessage;
+  const messages=[...instructions,...input.messages.slice(0,split),...history,...input.messages.slice(split)];
+  // Request-local instructions can change every turn; do not mark them as stable.
+  const stable=instructions.length+(split===0 ? history.length : 0);
+  return {messages,maxOutputTokens:input.maxOutputTokens,...(stable ? {cacheThrough:stable-1} : {})};
 }

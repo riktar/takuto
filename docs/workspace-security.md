@@ -11,9 +11,11 @@ Set `TAKUTO_ACCESS_FILE` to a private JSON file outside repositories and run che
 ```json
 {
   "clients": [{"tokenSha256": "<64 hex digits>", "workspaces": ["demo"]}],
-  "workspaces": {"demo": {"permissions": ["files.read", "files.write", "command.execute"]}}
+  "workspaces": {"demo": {"responsesAgentId": "writer", "permissions": ["files.read", "files.write", "command.execute"]}}
 }
 ```
+
+The optional nonblank `responsesAgentId` binds new [Responses conversations](remote-api.md#use-the-openai-responses-sdk) in this workspace. Omitting it disables new conversations on that surface, not continuation of existing ones or native runs.
 
 Names start with a lowercase ASCII letter or digit and contain up to 63 lowercase letters, digits or hyphens. Both server and worker load policy at startup: restart both to revoke credentials/grants and close existing streams. All clients granted a workspace may see and cancel its runs and read its conversation histories. Omitted tool permissions grant nothing. Provider keys remain in the server environment; never bake credentials into runner images, source trees, prompts or commands. The built-in file and command tools need no service secrets. Do not install untrusted adapters into the server process.
 

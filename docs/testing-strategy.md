@@ -62,6 +62,8 @@ HTTP chunk boundaries.
 
 `test/responses.test.ts` checks the text-only Responses wire contract with the same child process and simulated upstream, including message translation, pre-admission failures, token scoping, cancellation and reads after restart.
 
+`test/response-sessions.test.ts` checks durable conversation identity across restart, completed-only history, private agent context and admission errors. `test/response-continuation.test.ts` uses the official JavaScript SDK against the real loopback server with an offline provider. It verifies two-turn input ordering and the boundary between workspace-wide and native session-scoped retry keys.
+
 `test/response-stream.test.ts` checks the compatible SSE order, numbering, failure, cancellation, disconnect and full replay with generation disabled. A fixture changes the text in the SQLite write transaction to distinguish delivery of committed fragments from forwarding provider frames.
 
 `test/generation-usage.test.ts` checks reported counters after restart, absent versus zero counts, retention across task cancellation, migration of version 1 response data and rejection of future journal versions.

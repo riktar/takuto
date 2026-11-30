@@ -2,7 +2,7 @@ import {Ajv} from 'ajv';
 import type {ModelProvider, ModelRequest, Usage} from './model.js';
 import {createProvider, type Adapter} from './provider-adapters.js';
 import {modelTurn, type ResolveAgent} from './session-turn.js';
-import type {RunStore} from './run-store.js';
+import type {ResponseTurn, RunStore} from './run-store.js';
 
 const credentialVariables = {openai:'OPENAI_API_KEY', anthropic:'ANTHROPIC_API_KEY', gemini:'GEMINI_API_KEY', openrouter:'OPENROUTER_API_KEY'} satisfies Record<Adapter,string>;
 
@@ -38,13 +38,13 @@ export class Generations {
   constructor(private readonly store: RunStore, private readonly wake: (id:string) => void, private readonly secrets: readonly string[] = [], private readonly resolveAgent:ResolveAgent = () => ({})) {}
 
   /** Admit through the workspace key transaction; never dispatch a recovered run twice. */
-  start(key: string, commandText: string, provider: ModelProvider | undefined, prepare: () => ModelRequest | undefined, responseModel?: string) {
+  start(key: string, commandText: string, provider: ModelProvider | undefined, prepare: () => ModelRequest | undefined) {
     let request: ModelRequest | undefined;
     const result = this.store.start(key,commandText,() => {
       request = prepare();
       if (request && !provider) throw new GenerationDisabled('Generation is not configured');
       return request !== undefined;
-    },responseModel);
+    });
     if (result?.created && request && provider) void this.run(result.snapshot.id,provider,request).catch(() => console.error('Unable to persist generation outcome'));
     return result;
   }
@@ -54,7 +54,7 @@ export class Generations {
     let request:ModelRequest|undefined;
     const result=this.store.startTurn(key,command,(turn,agentId,history)=>{
       if (!provider) throw new GenerationDisabled('Generation is not configured');
-      request=modelTurn(turn,history,this.resolveAgent(agentId));
+      request=modelTurn({messages:[{role:'user',text:turn.text}],maxOutputTokens:turn.maxOutputTokens},history,this.resolveAgent(agentId));
     });
     if (result?.created && request && provider) {
       void this.run(result.snapshot.id,provider,request).catch(()=>console.error('Unable to persist turn outcome'));
@@ -62,7 +62,23 @@ export class Generations {
     return result;
   }
 
-  async run(id: string, provider: ModelProvider, request: ModelRequest) {
+  startResponse(key:string,turn:ResponseTurn & {request:ModelRequest},provider:ModelProvider|undefined) {
+    let request:ModelRequest|undefined;
+    let agentText:string[]=[];
+    const result=this.store.startResponse(key,turn,(agentId,history)=>{
+      if (!provider) throw new GenerationDisabled('Generation is not configured');
+      const context=this.resolveAgent(agentId);
+      request=modelTurn(turn.request,history,context);
+      agentText=[context.systemPrompt,context.memoryContext].filter((value):value is string=>!!value);
+    });
+    if (result?.created && request && provider) {
+      void this.run(result.snapshot.id,provider,request,agentText).catch(()=>console.error('Unable to persist response outcome'));
+    }
+    return result;
+  }
+
+  async run(id: string, provider: ModelProvider, request: ModelRequest, agentText:readonly string[] = []) {
+    const protectedText=[...this.secrets,...agentText];
     const controller = new AbortController();
     this.active.set(id,controller);
     let pending='';
@@ -75,8 +91,8 @@ export class Generations {
         } else if (event.text) {
           pending+=event.text;
           let hold=0;
-          for(const secret of this.secrets) {
-            if(pending.includes(secret)) throw new Error('Credential in upstream output');
+          for(const secret of protectedText) {
+            if(pending.includes(secret)) throw new Error('Protected text in upstream output');
             for(let n=Math.min(secret.length-1,pending.length);n>hold;n--) {
               if(pending.endsWith(secret.slice(0,n))) {hold=n;break;}
             }

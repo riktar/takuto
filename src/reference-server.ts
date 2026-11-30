@@ -11,7 +11,7 @@ import {RunStore} from './run-store.js';
 
 import {loadAccess, workspaceDirectory} from './workspace-access.js';
 
-function workspaceApi(directory:string, provider:ReturnType<typeof configuredProvider>, resolveAgent?:ResolveAgent) {
+function workspaceApi(directory:string, provider:ReturnType<typeof configuredProvider>, responsesAgentId?:string, resolveAgent?:ResolveAgent) {
   const app = new Hono().basePath('/v1');
   const runs = new RunStore(directory);
   const observers = new Map<string, Set<() => void>>();
@@ -42,7 +42,7 @@ function workspaceApi(directory:string, provider:ReturnType<typeof configuredPro
       listeners.add(wake); observers.set(id,listeners);
     });
   }
-  app.route('/responses',responsesApi(runs,generations,provider,process.env.TAKUTO_MODEL,cancel,wait));
+  app.route('/responses',responsesApi(runs,generations,provider,process.env.TAKUTO_MODEL,responsesAgentId,cancel,wait));
   const unknownRun = {error: 'Unknown run'};
 
   app.post('/runs', bodyLimit({maxSize: 65536, onError: c => c.json({error: 'Command exceeds 64 KiB'}, 413)}), async c => {
@@ -150,7 +150,7 @@ export function serveReference(resolveAgent?:(workspace:string,agentId:string)=>
   const access = loadAccess(process.env.TAKUTO_ACCESS_FILE);
   const provider = configuredProvider(process.env);
   const root = process.env.TAKUTO_DATA_DIR ?? '.takuto';
-  const spaces = new Map([...access.workspaces.keys()].map(name => [name,workspaceApi(workspaceDirectory(root,name),provider,resolveAgent ? id=>resolveAgent(name,id) : undefined)]));
+  const spaces = new Map([...access.workspaces].map(([name, config]) => [name,workspaceApi(workspaceDirectory(root,name),provider,config.responsesAgentId,resolveAgent ? id=>resolveAgent(name,id) : undefined)]));
   serve({hostname:'127.0.0.1',port:Number(process.env.TAKUTO_PORT ?? 3000),async fetch(request) {
     const membership = access.authenticate(request.headers.get('Authorization'));
     const path = new URL(request.url).pathname;

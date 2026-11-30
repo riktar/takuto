@@ -6,13 +6,22 @@ import {isDeepStrictEqual} from 'node:util';
 import {coordinationSchema, RunCoordinator} from './run-coordinator.js';
 import {appendReadyOutcome, installJournal} from './run-journal.js';
 import {installRunOrder, listRuns} from './run-list.js';
-import {installSessions, InvalidTurn, parseTurn, readSession, SessionBusy, UnknownSession, type Turn} from './session-turn.js';
+import {installSessions, InvalidTurn, MissingResponseAgent, parseTurn, readSession, SessionBusy, UnknownSession, type Turn} from './session-turn.js';
 import type {ModelRequest, Usage} from './model.js';
 import {queueSchema, TaskQueue} from './task-queue.js';
 import {transaction} from './transaction.js';
 
 export type Snapshot = {id: string; status: 'accepted' | 'cancelled' | 'completed' | 'failed'; lastEventId: number};
 type Admission = {created:boolean; snapshot:Snapshot & {sessionId?:string}};
+
+export type ResponseTurn = {
+  body: object; text:string; model:string; previousId?:string; agentId?:string;
+};
+type PrepareSession = (agentId:string,history:ModelRequest['messages'])=>void;
+// Legacy responses have no session_turns row. Never infer a conversation from an old request.
+const responseMetadata = `SELECT i.id,i.model,i.created_at,t.sessionId,
+  CASE WHEN t.runId IS NOT NULL THEN json_extract(r.command,'$.body.previous_response_id') END AS previousId
+  FROM response_info i JOIN runs r ON r.id=i.id LEFT JOIN session_turns t ON t.runId=i.id`;
 
 export class RunStore {
   private readonly db: DatabaseSync;
@@ -94,30 +103,30 @@ export class RunStore {
     return this.current(id)!;
   }
 
-  start(key: string, commandText: string, isNewGeneration?: () => boolean, responseModel?: string) {
+  start(key: string, commandText: string, isNewGeneration?: () => boolean) {
     return transaction(this.db, () => {
       const prior=this.prior('',key);
       if (prior) {
-        if (this.responseInfo(String(prior.id))?.model !== responseModel) return undefined;
+        if (this.responseInfo(String(prior.id))) return undefined;
         return this.recover(prior,JSON.parse(commandText));
       }
       const snapshot = this.accept('',key,commandText,isNewGeneration?.() ?? false);
-      if (responseModel !== undefined) this.db.prepare('INSERT INTO response_info VALUES(?,?,unixepoch())').run(snapshot.id,responseModel);
       return {created:true,snapshot};
     });
   }
 
   responseInfo(id: string) {
-    return this.db.prepare('SELECT model,created_at FROM response_info WHERE id=?').get(id);
+    const row = this.db.prepare(`SELECT * FROM (${responseMetadata}) WHERE id=?`).get(id);
+    return row && {model:String(row.model),created_at:Number(row.created_at),sessionId:row.sessionId as string|null,previousId:row.previousId as string|null};
   }
 
   response(id: string) {
     // One SQLite snapshot for state, text and usage. JSON quoting preserves embedded NULs across the driver boundary.
-    const row = this.db.prepare(`SELECT r.model,r.created_at,j.status,u.report,
+    const row = this.db.prepare(`SELECT r.model,r.created_at,r.sessionId,r.previousId,j.status,u.report,
       json_quote(coalesce((SELECT group_concat(text,'' ORDER BY lastEventId) FROM generation_events WHERE id=r.id AND kind='assistant.delta'),'')) AS answer
-      FROM response_info r JOIN run_journal j ON j.id=r.id LEFT JOIN generation_usage u ON u.id=r.id
+      FROM (${responseMetadata}) r JOIN run_journal j ON j.id=r.id LEFT JOIN generation_usage u ON u.id=r.id
       WHERE r.id=? ORDER BY j.lastEventId DESC LIMIT 1`).get(id);
-    return row && {id,model:String(row.model),created_at:Number(row.created_at),status:row.status as Snapshot['status'],text:JSON.parse(String(row.answer)) as string,
+    return row && {id,sessionId:row.sessionId as string|null,previousId:row.previousId as string|null,model:String(row.model),created_at:Number(row.created_at),status:row.status as Snapshot['status'],text:JSON.parse(String(row.answer)) as string,
       usage:row.report === null ? undefined : JSON.parse(String(row.report)) as Usage};
   }
 
@@ -137,19 +146,49 @@ export class RunStore {
       const sessionId=turn.session.mode==='continue' ? turn.session.sessionId : randomUUID();
       const prior=opening ? global : this.prior(sessionId,key);
       if (prior) return this.recover(prior,command);
-      if (turn.session.mode==='new') this.db.prepare('INSERT INTO sessions VALUES(?,?)').run(sessionId,turn.session.agentId);
-      else {
-        const last=this.db.prepare('SELECT runId FROM session_turns WHERE sessionId=? ORDER BY position DESC LIMIT 1').get(sessionId);
-        if (!last) throw new UnknownSession('Unknown session');
-        if (this.current(String(last.runId))!.status==='accepted') throw new SessionBusy('Session already has an active turn');
-      }
-      const session=this.session(sessionId)!;
-      prepare(turn,session.agentId,session.messages);
-      const snapshot=this.accept(sessionId,key,JSON.stringify(command),true);
-      if (opening) this.db.prepare('INSERT INTO run_keys VALUES(?,?,?)').run('',key,snapshot.id);
-      this.db.prepare('INSERT INTO session_turns(sessionId,runId) VALUES(?,?)').run(sessionId,snapshot.id);
-      return {created:true,snapshot:{...snapshot,sessionId}};
+      return this.appendTurn(sessionId,turn.session,key,command,opening ? 'both' : 'session',(agentId,history)=>prepare(turn,agentId,history));
     });
+  }
+
+  startResponse(key:string,turn:ResponseTurn,prepare:PrepareSession):Admission|undefined {
+    return transaction(this.db,()=>{
+      // Keep the original body for key comparison and the normalized user text for readSession.
+      const command={body:turn.body,text:turn.text};
+      const prior=this.prior('',key);
+      if (prior) {
+        if (this.responseInfo(String(prior.id))?.model !== turn.model) return undefined;
+        return this.recover(prior,prior.sessionId ? command : turn.body);
+      }
+      let selection:Turn['session'];
+      if (turn.previousId !== undefined) {
+        const previous=this.responseInfo(turn.previousId);
+        if (!previous?.sessionId) throw new UnknownSession('Previous response not found');
+        selection={mode:'continue',sessionId:previous.sessionId};
+      } else {
+        if (!turn.agentId) throw new MissingResponseAgent('No Responses agent configured for this workspace');
+        selection={mode:'new',agentId:turn.agentId};
+      }
+      const sessionId=selection.mode==='new' ? randomUUID() : selection.sessionId;
+      const result=this.appendTurn(sessionId,selection,key,command,'workspace',prepare);
+      this.db.prepare('INSERT INTO response_info VALUES(?,?,unixepoch())').run(result.snapshot.id,turn.model);
+      return result;
+    });
+  }
+
+  /** Both protocols hold the writer lock through the occupancy check, history read and binding. */
+  private appendTurn(sessionId:string,selection:Turn['session'],key:string,command:object,keyScope:'workspace'|'session'|'both',prepare:PrepareSession) {
+    if (selection.mode==='new') this.db.prepare('INSERT INTO sessions VALUES(?,?)').run(sessionId,selection.agentId);
+    else {
+      const last=this.db.prepare('SELECT runId FROM session_turns WHERE sessionId=? ORDER BY position DESC LIMIT 1').get(sessionId);
+      if (!last) throw new UnknownSession('Unknown session');
+      if (this.current(String(last.runId))!.status==='accepted') throw new SessionBusy('Session already has an active turn');
+    }
+    const session=this.session(sessionId)!;
+    prepare(session.agentId,session.messages);
+    const snapshot=this.accept(keyScope==='workspace' ? '' : sessionId,key,JSON.stringify(command),true);
+    if (keyScope==='both') this.db.prepare('INSERT INTO run_keys VALUES(?,?,?)').run('',key,snapshot.id);
+    this.db.prepare('INSERT INTO session_turns(sessionId,runId) VALUES(?,?)').run(sessionId,snapshot.id);
+    return {created:true,snapshot:{...snapshot,sessionId}};
   }
 
   delta(id: string, text: string) {

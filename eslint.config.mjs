@@ -3,6 +3,14 @@ import tseslint from 'typescript-eslint';
 export default [
   ...tseslint.configs.recommended,
   {
+    files: ['src/responses.ts'],
+    rules: {
+      'no-restricted-properties': ['error', ...['start','startTurn'].map(property => ({
+        property, message: 'Use startResponse to bind the published response to its session in the admission transaction.',
+      }))],
+    },
+  },
+  {
     files: ['src/**/*.{ts,tsx}'],
     rules: {
       'no-restricted-syntax': ['error', {

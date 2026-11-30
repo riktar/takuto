@@ -11,7 +11,8 @@ function message(id:string, status:string, content:ReturnType<typeof part>[]) {
 export function envelope(row:NonNullable<ReturnType<RunStore['response']>>) {
   const {id,model,created_at,status,text,usage} = row;
   const complete = status === 'completed';
-  return {id,object:'response',model,created_at,status:status === 'accepted' ? 'in_progress' : status,
+  return {id,object:'response',model,created_at,conversation:row.sessionId ? {id:row.sessionId} : null,
+    previous_response_id:row.previousId,status:status === 'accepted' ? 'in_progress' : status,
     usage:usage && {
       input_tokens:usage.inputTokens, output_tokens:usage.outputTokens, total_tokens:usage.totalTokens,
       input_tokens_details:usage.cacheReadTokens === undefined ? undefined : {cached_tokens:usage.cacheReadTokens},
@@ -40,7 +41,7 @@ export function streamResponse(c:Context, runs:RunStore, id:string, wait:WaitFor
       if (event.kind === 'run.accepted') {
         // Replay admission, not the current (possibly terminal) response.
         const info = runs.responseInfo(id)!;
-        const response = envelope({id,model:String(info.model),created_at:Number(info.created_at),status:'accepted',text:'',usage:undefined});
+        const response = envelope({id,...info,status:'accepted',text:'',usage:undefined});
         await emit('response.created',{response});
         await emit('response.in_progress',{response});
       } else if (event.kind === 'assistant.delta') {
