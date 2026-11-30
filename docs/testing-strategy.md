@@ -60,6 +60,8 @@ HTTP chunk boundaries.
 
 `test/generation.test.ts` exercises the HTTP-to-provider path offline. The child process uses the OpenRouter adapter with a controlled fetch stream: the test withholds the final fragment until the client has observed the first one. It checks the call count across retry and reconnect, cancellation, failure, crash recovery and replay of a pre-generation database. No provider billing or live credentials are tested.
 
+`test/run-monitoring.test.ts` checks listing across an upgrade, restart and concurrent arrivals between pages, status filtering, authorization and the public projection of recorded attempt usage.
+
 ## Core adapter tests
 
 `test/model-adapters.test.ts` checks the offline provider, independent injection, message order and marker selection. `test/provider-wire.test.ts` checks native request shapes and streamed usage with offline UTF-8 fixtures. No model calls or credentials are necessary. `test/tool-adapters.test.ts` checks authorization, schema checks, timeout, lost outcomes, key reuse and the public review status using real SQLite volumes.
@@ -69,6 +71,8 @@ HTTP chunk boundaries.
 The HTTP tests use isolated temporary volumes. `test/recovery.test.ts` kills the process after acknowledged writes, starts another against the same directory, and checks the key, snapshot and SSE replay. `test/store.test.ts` uses real SQLite connections and an adjustable clock to cover lease boundaries, attempt budgets and stale results without sleeps. Failure-injection triggers reject journal writes to verify rollback.
 
 `test/executor-pool.test.ts` holds a provider stream open while multiple run handles submit steps. It checks capacity, autonomous retry, late output, persisted model usage and lease time. `test/pool-recovery.test.ts` checks outstanding capacity across a restart; `test/step-dispatch.test.ts` verifies that the stored payload selects the step handler.
+
+`test/public-pool-journal.test.ts` verifies cross-process SSE replay, mixed generation and pool completion order, cancellation, restart and preservation of saved cursors across the journal migration.
 
 `test/run-coordinator.test.ts` covers nested delegation, atomic admission, shared capacity across workers, deadline recovery, retained effects and terminal aggregation. Its offline end-to-end test follows the public SSE journal while two simulated model tasks execute. `test/child-tool-cancellation.test.ts` verifies that cancellation reaches an already dispatched tool without requiring its cooperation.
 

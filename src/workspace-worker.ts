@@ -8,7 +8,7 @@ import {ToolRuntime} from './tools.js';
 import {loadAccess,workspaceDirectory} from './workspace-access.js';
 import {workspaceTools} from './workspace-tools.js';
 import type {dockerCommand} from './runner-process.js';
-import {executeStep} from './worker-steps.js';
+import {executeStep, generateStep, resultStep, toolStep, type StepHandler} from './worker-steps.js';
 
 interface BoundAgent {
   enqueue(name:string,args:Json,maxAttempts?:number):string;
@@ -28,6 +28,11 @@ export function openWorkspaceWorker(root:string, accessFile:string, workspace:st
   const directory=workspaceDirectory(root,workspace), store=new RunStore(directory);
   const tools=workspaceTools(directory,config,docker), owner=randomUUID();
   const runtime=new ToolRuntime(store.tasks,tools,(id,permission)=>store.current(id)?.status==='accepted' && config.permissions?.includes(permission)===true);
+  const handlers=new Map<string,StepHandler>([
+    ['tool',toolStep(runtime)],
+    ['result',resultStep],
+    ['generate',generateStep(provider)],
+  ]);
   let closed=false, running=false;
   const pending=new Map<Promise<boolean>,{id:string;controller:AbortController}>();
   function assertOpen() {if(closed) throw new Error('Worker closed');}
@@ -37,7 +42,7 @@ export function openWorkspaceWorker(root:string, accessFile:string, workspace:st
     const lease=store.tasks.claim(owner,leaseMs,concurrency);
     if(!lease) return;
     const controller=new AbortController();
-    const execution=executeStep(store.tasks,runtime,provider,lease,controller.signal).finally(()=>pending.delete(execution));
+    const execution=executeStep(store.tasks,handlers,lease,controller.signal).finally(()=>pending.delete(execution));
     pending.set(execution,{id:lease.runId,controller});
     return execution;
   }

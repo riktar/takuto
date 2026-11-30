@@ -1,5 +1,6 @@
 import type {DatabaseSync} from 'node:sqlite';
 import type {ModelRequest} from './model.js';
+import {appendReadyOutcome} from './run-journal.js';
 import type {Json} from './task-queue.js';
 import {transaction} from './transaction.js';
 
@@ -17,8 +18,6 @@ export interface CoordinatedResult {
   children:{taskId:string; objective:string; status:'succeeded'|'failed'|'cancelled'|'needs_review'; attempt:number; result:Json}[];
 }
 
-// The last child transition, aggregate outcome and public terminal event share the
-// executor's transaction. Cancellation already owns its public event and must win.
 export const coordinationSchema=`
   CREATE TABLE IF NOT EXISTS coordinated_runs (
     id TEXT PRIMARY KEY REFERENCES runs(id), parallelism INTEGER NOT NULL, deadline INTEGER NOT NULL,
@@ -37,18 +36,13 @@ export const coordinationSchema=`
   CREATE TRIGGER IF NOT EXISTS sealed_delegations BEFORE INSERT ON tasks
     WHEN EXISTS (SELECT 1 FROM coordinated_runs WHERE id=NEW.runId)
     BEGIN SELECT raise(ABORT,'Delegation plan is sealed'); END;
-  CREATE TRIGGER IF NOT EXISTS cancel_coordination AFTER INSERT ON run_events WHEN NEW.status='cancelled'
-    BEGIN UPDATE coordinated_runs SET status='cancelled' WHERE id=NEW.id; END;
-  CREATE TRIGGER IF NOT EXISTS settle_delegations AFTER UPDATE OF status ON tasks
-    WHEN NEW.status NOT IN ('leased','queued') AND EXISTS (SELECT 1 FROM coordinated_runs WHERE id=NEW.runId AND status IS NULL)
-      AND NOT EXISTS (SELECT 1 FROM run_events WHERE id=NEW.runId AND status='cancelled')
-      AND NOT EXISTS (SELECT 1 FROM tasks WHERE runId=NEW.runId AND status IN ('leased','queued'))
+  CREATE TRIGGER IF NOT EXISTS settle_after_progress AFTER INSERT ON generation_events
+    WHEN NEW.kind='task.progress' AND NOT EXISTS (SELECT 1 FROM tasks WHERE runId=NEW.id AND status IN ('leased','queued'))
     BEGIN
       UPDATE coordinated_runs SET status=(SELECT CASE sum(status='succeeded') WHEN 0 THEN 'failed'
-        WHEN count(*) THEN 'succeeded' ELSE 'partial' END FROM delegated_outcomes WHERE runId=NEW.runId) WHERE id=NEW.runId;
-      INSERT INTO generation_events(id,lastEventId,kind,text)
-        SELECT id,(SELECT max(lastEventId)+1 FROM run_journal WHERE id=NEW.runId),
-          CASE status WHEN 'failed' THEN 'run.failed' ELSE 'run.completed' END,NULL FROM coordinated_runs WHERE id=NEW.runId;
+        WHEN count(*) THEN 'succeeded' ELSE 'partial' END FROM delegated_outcomes WHERE runId=NEW.id)
+        WHERE id=NEW.id AND status IS NULL;
+      ${appendReadyOutcome('NEW.id')};
     END;
 `;
 
@@ -69,7 +63,6 @@ export class RunCoordinator {
     integer(parallelism,1,'parallelism');integer(timeoutMs,1,'timeout');integer(maxDepth,1,'depth');integer(maxOutputTokens,0,'token budget');
     transaction(this.db,()=>{
       const deadline=Date.now()+timeoutMs;integer(deadline,1,'deadline');
-      if(this.db.prepare('SELECT 1 FROM tasks WHERE runId=? UNION ALL SELECT 1 FROM active_generations WHERE id=? LIMIT 1').get(id,id)) throw new Error('Coordination requires an unused run');
       let remaining=maxOutputTokens;
       const label=this.db.prepare('INSERT INTO delegated_tasks(taskId,objective) VALUES(?,?)');
       function delegate(nodes:readonly Delegation[],depth:number) {

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Takuto Runs API
-  version: 1.0.0
+  version: 1.1.0
   description: >-
     HTTP commands and a resumable Server-Sent Events journal per run.
     The local reference server retains runs, events and keys across restarts on the same volume.
@@ -14,6 +14,39 @@ servers:
     description: Local reference server (default port)
 paths:
   /runs:
+    get:
+      operationId: listRuns
+      summary: List public run snapshots in workspace acceptance order, oldest first
+      description: >-
+        Each page reads current snapshots. Later acceptances follow earlier pages without shifting them.
+        Status is checked at read time; runs before the cursor are not revisited if they change status.
+      parameters:
+        - name: cursor
+          in: query
+          description: Exclusive workspace-local continuation from a previous page. Omit to start.
+          schema: {type: string, minLength: 1}
+        - name: status
+          in: query
+          schema: {$ref: '#/components/schemas/RunStatus'}
+        - name: limit
+          in: query
+          description: Page size in decimal digits with no leading zeroes.
+          schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+      responses:
+        '200':
+          description: Public snapshots only. On an empty page retain the previous cursor to poll again.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [runs, nextCursor]
+                properties:
+                  runs: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/Run'}}
+                  nextCursor: {type: [string, 'null'], description: Opaque position of the last returned run. Null only when the page is empty.}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
     post:
       operationId: startRun
       summary: Accept a new run or recover an earlier start
@@ -84,6 +117,23 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '200': {$ref: '#/components/responses/Snapshot'}
         '404': {$ref: '#/components/responses/UnknownRun'}
+  /runs/{id}/usage:
+    parameters:
+      - {$ref: '#/components/parameters/RunId'}
+    get:
+      operationId: getRunUsage
+      summary: Read recorded executor slot usage for one run
+      responses:
+        '200':
+          description: One row per recorded assignment in task enqueue then attempt order. An empty array means no recorded attempts, not zero cost.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/AttemptUsage'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/UnknownRun'}
   /runs/{id}/tasks:
     parameters:
       - {$ref: '#/components/parameters/RunId'}
@@ -139,7 +189,9 @@ paths:
           description: >-
             UTF-8 SSE. Event IDs start at 1 and increase by 1 per run. Event type is
             run.accepted, run.completed, run.cancelled or run.failed with a JSON Run snapshot,
-            or assistant.delta with JSON {id, lastEventId, text}. Append text in cursor order.
+            assistant.delta with JSON {id, lastEventId, text}, or task.progress with JSON
+            {id, lastEventId, task} where task contains only its id, status and attempt
+            as in listRunTasks. A task event is not terminal. Append assistant text in cursor order.
             lastEventId equals the SSE id. Comments have no cursor. After replay the connection
             stays open for new events until the terminal event has been delivered.
             Disconnecting never cancels or starts work.
@@ -190,12 +242,34 @@ components:
                   text: {type: string}
             maxOutputTokens: {type: integer, minimum: 1, maximum: 9007199254740991}
             cacheThrough: {type: integer, minimum: 0, description: Index of the last message in the stable prefix. Must be less than the message count.}
+    RunStatus: {type: string, enum: [accepted, cancelled, completed, failed]}
+    AttemptUsage:
+      type: object
+      additionalProperties: false
+      required: [runId, taskId, attempt, elapsedMs, modelUsage]
+      properties:
+        runId: {type: string}
+        taskId: {type: string}
+        attempt: {type: integer, minimum: 1}
+        elapsedMs: {type: integer, minimum: 0, description: Wall-clock slot occupancy so far or at release; capped at lease expiry.}
+        modelUsage:
+          type: [object, 'null']
+          description: Null when no model usage was recorded. Within a report an unknown field is null; zero is a recorded value.
+          additionalProperties: false
+          required: [inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd]
+          properties:
+            inputTokens: {type: [number, 'null']}
+            outputTokens: {type: [number, 'null']}
+            cacheReadTokens: {type: [number, 'null']}
+            cacheWriteTokens: {type: [number, 'null']}
+            costUsd: {type: [number, 'null']}
     Run:
       type: object
+      additionalProperties: false
       required: [id, status, lastEventId]
       properties:
         id: {type: string}
-        status: {type: string, enum: [accepted, cancelled, completed, failed]}
+        status: {$ref: '#/components/schemas/RunStatus'}
         lastEventId: {type: integer, minimum: 1, description: Latest event included in this snapshot.}
     Error:
       type: object
@@ -213,7 +287,7 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/Run'}
     Invalid:
-      description: Missing idempotency key, invalid command object or invalid event cursor.
+      description: Invalid command, missing idempotency key, invalid event cursor or invalid run listing parameter.
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}

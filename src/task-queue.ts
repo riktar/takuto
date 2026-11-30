@@ -143,6 +143,13 @@ export class TaskQueue {
       LEFT JOIN tool_dispatches d ON d.taskId=t.id AND d.attempt=t.attempt WHERE t.runId=? ORDER BY t.rowid`).all(runId);
   }
 
+  /** Replay the immutable transition, not the current task or its private result. */
+  eventSummary(seq: number) {
+    const row = this.db.prepare(`SELECT t.taskId AS id, ${visibleStatus} AS status,t.attempt FROM task_events t
+      LEFT JOIN tool_dispatches d ON d.taskId=t.taskId AND d.attempt=t.attempt WHERE t.seq=?`).get(seq)!;
+    return {id:String(row.id), status:String(row.status), attempt:Number(row.attempt)};
+  }
+
   history(taskId: string) {
     const rows = this.db.prepare(`SELECT ${visibleStatus} AS status,t.attempt,t.worker,t.expiresAt,t.result FROM task_events t
       LEFT JOIN tool_dispatches d ON d.taskId=t.taskId AND d.attempt=t.attempt WHERE t.taskId=? ORDER BY t.seq`).all(taskId) as EventRow[];

@@ -50,6 +50,32 @@ function workspaceApi(directory:string, provider:ReturnType<typeof configuredPro
     return c.json(result.snapshot, result.created ? 201 : 200);
   });
 
+  app.get('/runs', c => {
+    const status = c.req.query('status');
+    const limit = c.req.query('limit') ?? '50';
+    if (status !== undefined && !['accepted','cancelled','completed','failed'].includes(status)) {
+      return c.json({error: 'Invalid run status'}, 400);
+    }
+    if (!/^[1-9]\d*$/.test(limit) || Number(limit) > 100) return c.json({error: 'Invalid page limit'}, 400);
+    const page = runs.list(c.req.query('cursor'), status, Number(limit));
+    return page ? c.json(page) : c.json({error: 'Invalid page cursor'}, 400);
+  });
+
+  app.get('/runs/:id/usage', c => {
+    const id = c.req.param('id');
+    if (!runs.current(id)) return c.json(unknownRun, 404);
+    return c.json(runs.tasks.usage(id).map(({runId, taskId, attempt, elapsedMs, modelUsage}) => ({
+      runId, taskId, attempt, elapsedMs,
+      modelUsage: modelUsage === null ? null : {
+        inputTokens: modelUsage.inputTokens ?? null,
+        outputTokens: modelUsage.outputTokens ?? null,
+        cacheReadTokens: modelUsage.cacheReadTokens ?? null,
+        cacheWriteTokens: modelUsage.cacheWriteTokens ?? null,
+        costUsd: modelUsage.costUsd ?? null,
+      },
+    })));
+  });
+
   app.get('/runs/:id', c => {
     const run = runs.current(c.req.param('id'));
     return run ? c.json(run) : c.json(unknownRun, 404);
