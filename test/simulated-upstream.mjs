@@ -10,6 +10,18 @@ globalThis.fetch = async (url, init) => {
   return new Response(new ReadableStream({start(controller) {
     const text = content => controller.enqueue(frame({choices:[{delta:{content}}]}));
     const prompt = request.messages.at(-1)?.content;
+    if (prompt === 'Request a local tool' || request.messages.at(-1)?.role === 'tool') {
+      const fn=request.tools?.[0]?.function;
+      if(fn?.name!=='workspace_write' || fn.parameters?.type!=='object') throw new Error('Missing function declaration');
+      if(prompt==='Request a local tool') controller.enqueue(frame({choices:[{delta:{tool_calls:[{index:0,id:'call_1',type:'function',function:{name:fn.name,arguments:'{}'}}]},finish_reason:'tool_calls'}]}));
+      else {
+        const [assistant,result]=request.messages.slice(-2);
+        const call=assistant.tool_calls?.[0];
+        if(assistant.role!=='assistant' || call?.function.name!==fn.name || call?.function.arguments!=='{}' || call?.id!==result.tool_call_id) throw new Error('Invalid function history');
+        text('The client returned '+result.content);
+      }
+      controller.enqueue(frame('[DONE]')); controller.close(); return;
+    }
     if (prompt === 'Report usage' || prompt === 'Report zeros') {
       const reports = prompt === 'Report usage' ? [
         {prompt_tokens:12, completion_tokens:1, prompt_tokens_details:{cached_tokens:4,cache_write_tokens:1}},

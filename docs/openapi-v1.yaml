@@ -115,7 +115,7 @@ paths:
   /sessions/{id}:
     get:
       operationId: getSession
-      summary: Read the bound agent reference and all completed message pairs in turn order
+      summary: Read the bound agent reference and completed messages in turn order
       parameters:
         - {name: id, in: path, required: true, schema: {type: string}}
       responses:
@@ -137,7 +137,15 @@ paths:
                       additionalProperties: false
                       required: [role, text]
                       properties:
-                        role: {enum: [user, assistant]}
+                        role: {enum: [user, assistant, tool]}
+                        call_id: {type: string, description: Outstanding assistant call answered by a tool turn.}
+                        calls:
+                          type: array
+                          description: Functions requested by the assistant on the Responses surface.
+                          items:
+                            type: object
+                            required: [call_id, name, arguments]
+                            properties: {call_id: {type: string}, name: {type: string}, arguments: {type: string}}
                         text: {type: string}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}

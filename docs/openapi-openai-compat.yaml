@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
-  title: Takuto text Responses API
-  version: 1.3.0
-  description: Journal-backed text generation (JSON or SSE) with the server-configured provider. Separate from the native runs API.
+  title: Takuto Responses API
+  version: 1.4.0
+  description: Journal-backed text generation and client-side function calling (JSON or SSE) with the server-configured provider. Separate from the native runs API.
 servers:
   - url: http://127.0.0.1:3000/v1
 security:
@@ -13,7 +13,7 @@ paths:
       - $ref: '#/components/parameters/Workspace'
     post:
       operationId: createResponse
-      summary: Generate text and return JSON, or stream committed output
+      summary: Generate text or request client functions and return JSON, or stream committed output
       parameters:
         - name: Idempotency-Key
           in: header
@@ -102,31 +102,90 @@ components:
             - {type: string}
             - type: array
               minItems: 1
-              description: All messages are used for this request. Only the final user text and completed answer join the stored transcript.
+              description: Include a user message or a function result. Each outstanding call needs exactly one matching result before the next model turn.
               contains:
-                type: object
-                required: [role]
-                properties: {role: {const: user}}
+                anyOf:
+                  - {required: [role], properties: {role: {const: user}}}
+                  - {required: [type], properties: {type: {const: function_call_output}}}
+              items:
+                oneOf:
+                  - {$ref: '#/components/schemas/InputMessage'}
+                  - allOf:
+                      - {$ref: '#/components/schemas/Message'}
+                      - type: object
+                        additionalProperties: false
+                        properties: {id: {}, role: {}, type: {}, status: {const: completed}, content: {minItems: 1}}
+                  - {$ref: '#/components/schemas/InputCall'}
+                  - {$ref: '#/components/schemas/FunctionResult'}
+        tools:
+          type: array
+          description: Request-local functions with unique names. The client authorizes and executes them, never the server.
+          items: {$ref: '#/components/schemas/FunctionTool'}
+    InputMessage:
+      type: object
+      required: [role, content]
+      additionalProperties: false
+      properties:
+        type: {const: message}
+        role: {enum: [user, assistant, system, developer], description: Developer instructions use the system role in the model request.}
+        content:
+          oneOf:
+            - {type: string}
+            - type: array
+              minItems: 1
+              description: Text parts are concatenated in order without inserting separators.
               items:
                 type: object
-                required: [role, content]
                 additionalProperties: false
+                required: [type, text]
                 properties:
-                  type: {const: message}
-                  role: {enum: [user, assistant, system, developer], description: Developer instructions use the system role in the model request.}
-                  content:
-                    oneOf:
-                      - {type: string}
-                      - type: array
-                        minItems: 1
-                        description: Text parts are concatenated in order without inserting separators.
-                        items:
-                          type: object
-                          additionalProperties: false
-                          required: [type, text]
-                          properties:
-                            type: {const: input_text}
-                            text: {type: string}
+                  type: {const: input_text}
+                  text: {type: string}
+    FunctionTool:
+      type: object
+      additionalProperties: false
+      required: [type, name, parameters]
+      properties:
+        type: {const: function}
+        name: {type: string, pattern: '^[a-zA-Z0-9_-]{1,64}$'}
+        description: {type: string}
+        parameters: {type: object, required: [type], properties: {type: {const: object}}, description: JSON Schema for an argument object.}
+        strict: {type: boolean, description: Rejected if the adapter cannot preserve the requested guarantee.}
+    InputCall:
+      type: object
+      additionalProperties: false
+      required: [type, name, arguments, call_id]
+      properties:
+        type: {const: function_call}
+        id: {type: string}
+        name: {type: string, minLength: 1}
+        arguments: {type: string, description: Serialized JSON object.}
+        call_id: {type: string, minLength: 1}
+        status: {const: completed}
+    FunctionResult:
+      type: object
+      additionalProperties: false
+      required: [type, call_id, output]
+      properties:
+        type: {const: function_call_output}
+        id: {type: string}
+        status: {const: completed}
+        call_id: {type: string, minLength: 1}
+        output: {type: string, description: Client-supplied result forwarded as data.}
+    FunctionCall:
+      type: object
+      required: [type, id, status, call_id, name, arguments]
+      properties:
+        type: {const: function_call}
+        status: {enum: [in_progress, completed]}
+        id: {type: string}
+        call_id: {type: string}
+        name: {type: string}
+        arguments: {type: string}
+    OutputItem:
+      oneOf:
+        - {$ref: '#/components/schemas/Message'}
+        - {$ref: '#/components/schemas/FunctionCall'}
     Response:
       type: object
       required: [id, object, created_at, model, status, error, output, conversation, previous_response_id]
@@ -164,9 +223,8 @@ components:
                 cached_tokens: {type: integer, minimum: 0, description: Cache reads already counted in input_tokens when both are reported.}
         output:
           type: array
-          maxItems: 1
-          description: One message for a completed response. Non-completed responses can have partial or no text.
-          items: {$ref: '#/components/schemas/Message'}
+          description: Optional text message followed by completed function calls. Failed and cancelled runs never publish callable items.
+          items: {$ref: '#/components/schemas/OutputItem'}
     Message:
       type: object
       required: [id, type, role, status, content]
@@ -191,7 +249,9 @@ components:
         Takuto numbers emitted events from zero in increments of one; this is not a journal cursor.
         Order for successful text: response.created, response.in_progress, response.output_item.added,
         response.content_part.added, zero or more response.output_text.delta events, response.output_text.done,
-        response.content_part.done, response.output_item.done, response.completed. All item/part indices are zero.
+        response.content_part.done, response.output_item.done, response.completed. Text uses index zero. Each committed call follows with output_item.added,
+        function_call_arguments.delta (one complete argument string), function_call_arguments.done and output_item.done.
+        Argument events are emitted at successful completion, not for partial provider calls.
         Creation and progress describe admission, never later output or usage, including during replay.
         A committed upstream failure emits response.failed with failed status and any partial output, without success events.
         Cancellation closes the stream without a terminal response event: the official HTTP union has no cancellation event.
@@ -210,8 +270,21 @@ components:
         - required: [output_index, item]
           properties:
             type: {enum: [response.output_item.added, response.output_item.done]}
-            output_index: {const: 0}
-            item: {$ref: '#/components/schemas/Message'}
+            output_index: {type: integer, minimum: 0}
+            item: {$ref: '#/components/schemas/OutputItem'}
+        - required: [output_index, item_id, delta]
+          properties:
+            type: {const: response.function_call_arguments.delta}
+            output_index: {type: integer, minimum: 0}
+            item_id: {type: string}
+            delta: {type: string}
+        - required: [output_index, item_id, name, arguments]
+          properties:
+            type: {const: response.function_call_arguments.done}
+            output_index: {type: integer, minimum: 0}
+            item_id: {type: string}
+            name: {type: string}
+            arguments: {type: string}
         - required: [output_index, item_id, content_index, part]
           properties:
             type: {enum: [response.content_part.added, response.content_part.done]}

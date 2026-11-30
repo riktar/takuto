@@ -1,11 +1,19 @@
 import tseslint from 'typescript-eslint';
 
+const noClientDispatch = ['enqueue','dispatchNext','execute'].map(property => ({
+  property, message: 'Function calls on the compatible surface are data for the client, never worker steps.',
+}));
+
 export default [
   ...tseslint.configs.recommended,
   {
+    files: ['src/{responses,response-output,generation,provider-adapters,function-stream,model}.ts'],
+    rules: {'no-restricted-properties': ['error', ...noClientDispatch]},
+  },
+  {
     files: ['src/responses.ts'],
     rules: {
-      'no-restricted-properties': ['error', ...['start','startTurn'].map(property => ({
+      'no-restricted-properties': ['error', ...noClientDispatch, ...['start','startTurn'].map(property => ({
         property, message: 'Use startResponse to bind the published response to its session in the admission transaction.',
       }))],
     },

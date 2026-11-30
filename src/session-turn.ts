@@ -1,6 +1,6 @@
 import {Ajv} from 'ajv';
 import type {DatabaseSync} from 'node:sqlite';
-import type {ModelRequest} from './model.js';
+import type {FunctionCall, ModelMessage, ModelRequest} from './model.js';
 
 export interface Turn {
   type: 'turn';
@@ -42,15 +42,18 @@ export function installSessions(db:DatabaseSync) {
 export function readSession(db:DatabaseSync,id:string) {
   const session=db.prepare('SELECT agentId FROM sessions WHERE id=?').get(id);
   if (!session) return undefined;
-  const rows=db.prepare(`SELECT r.command, json_quote(coalesce((SELECT group_concat(text,'' ORDER BY lastEventId)
+  const rows=db.prepare(`SELECT r.command, f.calls, json_quote(coalesce((SELECT group_concat(text,'' ORDER BY lastEventId)
       FROM generation_events WHERE id=r.id AND kind='assistant.delta'),'')) AS answer
     FROM session_turns t JOIN runs r ON r.id=t.runId
+    LEFT JOIN response_calls f ON f.id=r.id
     WHERE t.sessionId=? AND EXISTS(SELECT 1 FROM generation_events WHERE id=r.id AND kind='run.completed')
     ORDER BY t.position`).all(id);
-  const messages:ModelRequest['messages']=rows.flatMap(row=>[
-    {role:'user' as const,text:JSON.parse(String(row.command)).text as string},
-    {role:'assistant' as const,text:JSON.parse(String(row.answer)) as string},
-  ]);
+  const messages:ModelRequest['messages']=rows.flatMap(row=>{
+    const command=JSON.parse(String(row.command));
+    const input:ModelMessage[]=command.toolInput ?? [{role:'user',text:command.text}];
+    const calls=row.calls ? JSON.parse(String(row.calls)) as FunctionCall[] : undefined;
+    return [...input,{role:'assistant' as const,text:JSON.parse(String(row.answer)) as string,...(calls && {calls})}];
+  });
   return {id,agentId:String(session.agentId),messages};
 }
 
@@ -63,5 +66,5 @@ export function modelTurn(input:ModelRequest, history:ModelRequest['messages'], 
   const messages=[...instructions,...input.messages.slice(0,split),...history,...input.messages.slice(split)];
   // Request-local instructions can change every turn; do not mark them as stable.
   const stable=instructions.length+(split===0 ? history.length : 0);
-  return {messages,maxOutputTokens:input.maxOutputTokens,...(stable ? {cacheThrough:stable-1} : {})};
+  return {messages,maxOutputTokens:input.maxOutputTokens,...(input.tools && {tools:input.tools}),...(stable ? {cacheThrough:stable-1} : {})};
 }

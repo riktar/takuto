@@ -58,6 +58,7 @@ async function executeModel(queue:TaskQueue, {taskId,attempt}:Assignment, expire
       for await (const event of provider.stream(request,signal)) {
         if (signal.aborted) return false;
         if ('text' in event) text+=event.text;
+        else if ('call' in event) throw new Error('Unexpected function call in a text step');
         else if (!queue.recordModelUsage(taskId,attempt,event.usage)) return false;
       }
     } catch {

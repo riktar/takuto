@@ -42,9 +42,20 @@ By default `POST /responses` waits for a terminal run and returns JSON. `input` 
 
 `store` defaults to `true`: each new response is one Takuto session turn. `store: false` returns 400 `invalid_request_error` (unpersisted responses are not supported), without a run or key reservation. The returned `conversation.id` identifies the stored session for `GET /sessions/{id}`. Use the **response** `id` as the next `previous_response_id`; the response echoes the supplied parent ID, or `null` on opening. The mapping survives a restart on the same volume.
 
-A previous ID selects a linear session, not a branch or a transcript frozen at that ID. Only completed user/assistant pairs enter subsequent requests. All input messages are sent in order for the current request, but at least one must be from the user; only the last user text and completed answer form its history pair. Request instructions are not carried forward. The resolved agent prompt and memory are model inputs, not response or session fields.
+A previous ID selects a linear session, not a branch or a transcript frozen at that ID. Only completed exchanges enter subsequent requests. All input messages are sent in order for the current request, and a text-only exchange stores the last user text and completed answer. A function result can take the place of user input; its non-system input history and the completed assistant turn are retained so later calls stay correlated. Request instructions are not carried forward. The resolved agent prompt and memory are model inputs, not response or session fields.
 
 A new turn while the session is busy returns 409; retry with the same key after the active turn settles. Unknown, foreign, native-only and pre-session response IDs cannot be continued (404 `previous_response_not_found`). Pre-session responses remain readable with `conversation: null`. Omitting the previous ID starts a new session unless replaying an existing key.
+
+To request a client function, send `tools: [{type: 'function', name, description, parameters}]`, where `parameters` is a JSON Schema of type object. On a completed response, inspect **all** output items. For each `function_call`, validate its name and parsed arguments under your own local permissions. Return all results in the next create, for example:
+
+```js
+await client.responses.create({
+  model, previous_response_id: result.id, tools,
+  input: [{type: 'function_call_output', call_id: call.call_id, output: localResultString}],
+});
+```
+
+Resend the declarations if the model may request more functions. Without a previous ID, include the assistant call items in the input before their results. Takuto never invokes a function itself. Streamed argument events are emitted from the durable, complete call as one delta followed by done; a failed or cancelled response exposes no callable items. Use the response ID and call ID to avoid repeating local effects on replay.
 
 For live text, set `stream: true` and iterate over the result:
 
@@ -60,7 +71,7 @@ A disconnect ends observation only. Retrieve the ID from `response.created` to r
 
 `GET /responses/{id}` returns committed output, even after restart. `POST /responses/{id}/cancel` cancels active work and returns terminal state; repeating it leaves that state unchanged. Response IDs are also native run IDs. Native-only, unknown and foreign IDs yield the same 404 on Responses. A failed or cancelled generation may contain partial text; check `status` before treating it as a completed answer.
 
-See the [Responses OpenAPI contract](openapi-openai-compat.yaml) for the accepted fields. The optional `usage` object contains only reported token counters: `input_tokens`, `output_tokens`, `total_tokens` and `input_tokens_details.cached_tokens`. A missing counter is unknown; a reported zero is returned as zero. There is no separate Conversations API, tool calling, structured output or sampling control here, and no `/chat/completions` route. Unsupported fields return 400 with `error.param`; a different model returns `404 model_not_found`. HTTP errors here use `{error:{message,type,param,code}}`, and every response carries `x-request-id`. Native endpoints retain their original error format.
+See the [Responses OpenAPI contract](openapi-openai-compat.yaml) for the accepted fields. The optional `usage` object contains only reported token counters: `input_tokens`, `output_tokens`, `total_tokens` and `input_tokens_details.cached_tokens`. A missing counter is unknown; a reported zero is returned as zero. There is no separate Conversations API, hosted tools, structured output or sampling control here, and no `/chat/completions` route. Unsupported fields return 400 with `error.param`; a different model returns `404 model_not_found`. HTTP errors here use `{error:{message,type,param,code}}`, and every response carries `x-request-id`. Native endpoints retain their original error format.
 
 ## Try a disconnection (POSIX shell and curl)
 
@@ -117,7 +128,7 @@ Post a turn to `POST /runs` with the same authorization, JSON content type and i
 {"type":"turn","session":{"mode":"new","agentId":"writer"},"text":"Suggest a title.","maxOutputTokens":64}
 ~~~
 
-Save both IDs from the response: `id` identifies this run and its SSE cursor; `sessionId` identifies the conversation. Read `GET /sessions/{sessionId}` for its immutable agent reference and ordered `messages` (user/assistant pairs). To continue, send a fresh turn key:
+Save both IDs from the response: `id` identifies this run and its SSE cursor; `sessionId` identifies the conversation. Read `GET /sessions/{sessionId}` for its immutable agent reference and ordered `messages` (including tool results and assistant calls from Responses). To continue, send a fresh turn key:
 
 ~~~json
 {"type":"turn","session":{"mode":"continue","sessionId":"<sessionId>"},"text":"Make it shorter.","maxOutputTokens":32}

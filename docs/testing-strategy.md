@@ -60,9 +60,11 @@ HTTP chunk boundaries.
 
 `test/generation.test.ts` exercises the HTTP-to-provider path offline. The child process uses the OpenRouter adapter with a controlled fetch stream: the test withholds the final fragment until the client has observed the first one. It checks the call count across retry and reconnect, cancellation, failure, crash recovery and replay of a pre-generation database. No provider billing or live credentials are tested.
 
-`test/responses.test.ts` checks the text-only Responses wire contract with the same child process and simulated upstream, including message translation, pre-admission failures, token scoping, cancellation and reads after restart.
+`test/responses.test.ts` checks the text path of the Responses contract with the same child process and simulated upstream, including message translation, pre-admission failures, token scoping, cancellation and reads after restart.
 
 `test/response-sessions.test.ts` checks durable conversation identity across restart, completed-only history, private agent context and admission errors. `test/response-continuation.test.ts` uses the official JavaScript SDK against the real loopback server with an offline provider. It verifies two-turn input ordering and the boundary between workspace-wide and native session-scoped retry keys.
+
+`test/function-tools.test.ts` inspects the provider wire formats and unsupported combinations. `test/response-functions.test.ts` follows a client function call through the real server, restart, replay and result submission, and checks that no task, assignment or dispatch was recorded.
 
 `test/response-stream.test.ts` checks the compatible SSE order, numbering, failure, cancellation, disconnect and full replay with generation disabled. A fixture changes the text in the SQLite write transaction to distinguish delivery of committed fragments from forwarding provider frames.
 

@@ -3,7 +3,7 @@ import {envelope, streamResponse} from './response-output.js';
 import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {GenerationDisabled, type Generations} from './generation.js';
-import type {ModelProvider, ModelRequest} from './model.js';
+import {InvalidToolHistory, UnsupportedTools, type FunctionTool, type ModelProvider, type ModelRequest} from './model.js';
 import {MissingResponseAgent, SessionBusy, UnknownSession} from './session-turn.js';
 import type {RunStore} from './run-store.js';
 
@@ -25,6 +25,30 @@ function fields(obj: Record<string,unknown>, allowed: string[], prefix = '') {
 function message(item: unknown, index: number): ModelRequest['messages'][number] {
   const path = `input[${index}]`;
   if (!record(item)) throw new InvalidField(path);
+  if(item.type==='function_call_output' || item.type==='function_call') {
+    const output=item.type==='function_call_output';
+    fields(item,output ? ['type','call_id','output','id','status'] : ['type','call_id','name','arguments','id','status'],path+'.');
+    if(typeof item.call_id!=='string' || !item.call_id) throw new InvalidField(path+'.call_id');
+    if(item.status!==undefined && item.status!=='completed') throw new InvalidField(path+'.status');
+    if(item.id!==undefined && typeof item.id!=='string') throw new InvalidField(path+'.id');
+    if(output) {
+      if(typeof item.output!=='string') throw new InvalidField(path+'.output');
+      return {role:'tool',call_id:item.call_id,text:item.output};
+    }
+    if(typeof item.name!=='string' || !item.name) throw new InvalidField(path+'.name');
+    if(typeof item.arguments!=='string') throw new InvalidField(path+'.arguments');
+    try { if(!record(JSON.parse(item.arguments))) throw new Error(); } catch {throw new InvalidField(path+'.arguments');}
+    return {role:'assistant',text:'',calls:[{name:item.name,call_id:item.call_id,arguments:item.arguments}]};
+  }
+  if(item.type==='message' && item.role==='assistant' && item.status==='completed') {
+    fields(item,['id','type','role','status','content'],path+'.');
+    if(typeof item.id!=='string') throw new InvalidField(path+'.id');
+    if(!Array.isArray(item.content) || item.content.length!==1) throw new InvalidField(path+'.content');
+    const part=item.content[0], field=path+'.content[0]';
+    if(!record(part) || part.type!=='output_text' || typeof part.text!=='string' || !Array.isArray(part.annotations) || part.annotations.length) throw new InvalidField(field);
+    fields(part,['type','text','annotations'],field+'.');
+    return {role:'assistant',text:part.text};
+  }
   fields(item,['type','role','content'],path + '.');
   if (item.type !== undefined && item.type !== 'message') throw new InvalidField(path + '.type');
   const role = item.role === 'developer' ? 'system' : item.role;
@@ -41,9 +65,27 @@ function message(item: unknown, index: number): ModelRequest['messages'][number]
   }).join('');
   return {role,text};
 }
+function declarations(value:unknown):FunctionTool[]|undefined {
+  if(value===undefined) return undefined;
+  if(!Array.isArray(value)) throw new InvalidField('tools');
+  const names=new Set<string>();
+  return value.map((t,i)=>{
+    const path='tools['+i+']';
+    if(!record(t)) throw new InvalidField(path);
+    fields(t,['type','name','description','parameters','strict'],path+'.');
+    if(t.type!=='function') throw new InvalidField(path+'.type');
+    if(typeof t.name!=='string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(t.name) || names.has(t.name)) throw new InvalidField(path+'.name');
+    names.add(t.name);
+    if(!record(t.parameters) || t.parameters.type!=='object') throw new InvalidField(path+'.parameters');
+    if(t.description!==undefined && typeof t.description!=='string') throw new InvalidField(path+'.description');
+    if(t.strict!==undefined && typeof t.strict!=='boolean') throw new InvalidField(path+'.strict');
+    return {type:'function',name:t.name,parameters:t.parameters,description:t.description,strict:t.strict};
+  });
+}
 function translate(body: Record<string,unknown>) {
   if (record(body.text) && Object.hasOwn(body.text,'format')) throw new InvalidField('text.format');
-  fields(body,['model','input','instructions','max_output_tokens','stream','store','previous_response_id']);
+  fields(body,['model','input','instructions','max_output_tokens','stream','store','previous_response_id','tools']);
+  const tools=declarations(body.tools);
   if (body.store === false) throw new InvalidField('store','Unpersisted responses are not supported');
   if (body.store !== undefined && body.store !== true) throw new InvalidField('store');
   const previousId = body.previous_response_id;
@@ -58,17 +100,27 @@ function translate(body: Record<string,unknown>) {
     messages.push({role:'system',text:body.instructions});
   }
   if (typeof body.input === 'string') messages.push({role:'user',text:body.input});
-  else if (Array.isArray(body.input) && body.input.length) messages.push(...body.input.map(message));
+  else if (Array.isArray(body.input) && body.input.length) {
+    for(const [i,item] of body.input.entries()) {
+      const m=message(item,i), last=messages.at(-1);
+      if(m.role==='assistant' && m.calls && last?.role==='assistant') {
+        messages[messages.length-1]={...last,calls:[...(last.calls ?? []),...m.calls]};
+      } else messages.push(m);
+    }
+  }
   else throw new InvalidField('input');
   const user = messages.findLast(item => item.role === 'user');
-  if (!user) throw new InvalidField('input','Input must include a user message');
-  return {request:{messages,maxOutputTokens:limit},text:user.text,previousId};
+  const toolInput=messages.some(m=>m.role==='tool') ? messages.filter(m=>m.role!=='system') : undefined;
+  if (!user && !toolInput) throw new InvalidField('input','Input must include a user message or a tool result');
+  return {request:{messages,maxOutputTokens:limit,tools},text:user?.text ?? '',toolInput,previousId};
 }
 
 export function responsesApi(runs: RunStore, generations: Generations, provider: ModelProvider | undefined, model: string | undefined,
   agentId: string | undefined, cancel: (id:string) => void, wait: (id:string,signal:AbortSignal) => Promise<void>) {
   const app = new Hono();
   app.onError((e) => {
+    if (e instanceof UnsupportedTools) return responseError(400,e.message,'tools');
+    if (e instanceof InvalidToolHistory) return responseError(400,e.message,'input');
     if (e instanceof InvalidField) return responseError(400,e.message,e.param);
     if (e instanceof SessionBusy) return responseError(409,e.message);
     if (e instanceof UnknownSession) return responseError(404,'Previous response not found','previous_response_id','previous_response_not_found');

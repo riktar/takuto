@@ -33,9 +33,22 @@ Set `TAKUTO_PROVIDER` and `TAKUTO_MODEL` in the server environment before runnin
 
 Leaving the provider unset disables new generations, not snapshot or replay access. An unknown adapter or missing model or key for a selected adapter prevents startup. No billable model is selected by default. Provider, model and credentials cannot be overridden in the public generate command. Keep secrets out of the repository. See the [client example](remote-api.md#stream-a-model-response) for streaming and reconnect behavior.
 
+## Client-side function calling
+
+Declare request-local functions in `ModelRequest.tools`. An assistant turn can carry `calls`; a tool result carries `role: 'tool'`, `call_id` and string `text`. Each outstanding call needs one result before the next model turn. A provider emits a complete `{call}` event; `runModel` includes `calls` only when present, so text-only result shapes do not change. Injected providers opt in with `validateTools`; the simulator is text-only.
+
+| Adapter | Function protocol and limits |
+| --- | --- |
+| OpenAI | [Chat Completions function calling](https://developers.openai.com/api/docs/guides/function-calling?api-mode=chat): nested function definitions, indexed argument fragments, assistant tool calls and tool-role results. The profile accepts [gpt-4o](https://developers.openai.com/api/docs/models/gpt-4o), [gpt-4o-mini](https://developers.openai.com/api/docs/models/gpt-4o-mini) and gpt-5.6-terra (reasoning disabled for function turns). Other model IDs are refused, not assumed to support tools on this endpoint. |
+| Anthropic | [Client tools](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools) on claude-sonnet-4-6 use `input_schema`, `tool_use`, streamed input JSON, and correlated `tool_result` blocks in one user message. |
+| OpenRouter | Uses its [Chat Completions tool protocol](https://openrouter.ai/docs/features/tool-calling) with [required parameter support](https://openrouter.ai/docs/features/provider-routing). Strict schemas are refused rather than allowing a fallback to strip the guarantee. |
+| Gemini | This GenerateContent adapter refuses tools and tool history before network access. Its text-only transcript codec cannot preserve [signed content parts](https://aistudio.google.com/docs/thought-signatures) across a function round trip. This is an adapter limitation, not a claim that Gemini lacks function calling. |
+
+Takuto never executes a declared function. The client validates the name and arguments, authorizes any local effect, and sends its result to Responses. Unsupported adapter/model combinations identify both in the rejection. No provider credential is needed for the wire tests.
+
 ## Message order and cache boundaries
 
-`ModelRequest` carries ordered **text** turns (`system`, `user`, `assistant`). Native function calling, multimodal content, remote cache-object provisioning and model-driven tool loops are not implemented. Tool execution has a [separate server-side contract](tool-adapters.md). No adapter sorts the history. Anthropic and Gemini lift the initial system instructions into native fields and reject later system turns rather than moving them past user content.
+`ModelRequest` carries ordered text, assistant calls and client tool results. Multimodal content, remote cache-object provisioning and server-driven tool loops are not implemented. Tool execution has a [separate server-side contract](tool-adapters.md). No adapter sorts the history. Anthropic and Gemini lift the initial system instructions into native fields and reject later system turns rather than moving them past user content.
 
 `cacheThrough` is an optional zero-based message index marking the end of an already stable prefix. It is a hint, not permission to replay a response. Omitting it sends no explicit marker; upstream implicit caching may still occur.
 

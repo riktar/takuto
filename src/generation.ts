@@ -1,5 +1,5 @@
 import {Ajv} from 'ajv';
-import type {ModelProvider, ModelRequest, Usage} from './model.js';
+import {requireToolSupport, type FunctionCall, type ModelProvider, type ModelRequest, type Usage} from './model.js';
 import {createProvider, type Adapter} from './provider-adapters.js';
 import {modelTurn, type ResolveAgent} from './session-turn.js';
 import type {ResponseTurn, RunStore} from './run-store.js';
@@ -69,6 +69,7 @@ export class Generations {
       if (!provider) throw new GenerationDisabled('Generation is not configured');
       const context=this.resolveAgent(agentId);
       request=modelTurn(turn.request,history,context);
+      requireToolSupport(provider,request);
       agentText=[context.systemPrompt,context.memoryContext].filter((value):value is string=>!!value);
     });
     if (result?.created && request && provider) {
@@ -82,12 +83,22 @@ export class Generations {
     const controller = new AbortController();
     this.active.set(id,controller);
     let pending='';
+    const calls:FunctionCall[]=[];
     let usage: Usage | undefined;
     try {
       for await (const event of provider.stream(request,controller.signal)) {
         if (controller.signal.aborted) return;
         if ('usage' in event) {
           usage = {...usage, ...event.usage};
+        } else if ('call' in event) {
+          const call=event.call;
+          if(!request.tools?.some(t=>t.name===call.name) || calls.some(c=>c.call_id===call.call_id)) throw new Error('Unexpected function call');
+          const fields=[call.call_id,call.name,call.arguments];
+          JSON.parse(call.arguments,(key,value)=>{
+            fields.push(key); if(typeof value==='string') fields.push(value); return value;
+          });
+          if(fields.some(field=>protectedText.some(secret=>field.includes(secret)))) throw new Error('Protected text in function call');
+          calls.push(call);
         } else if (event.text) {
           pending+=event.text;
           let hold=0;
@@ -102,7 +113,7 @@ export class Generations {
         }
       }
       if(pending && !controller.signal.aborted && this.store.delta(id,pending)) this.wake(id);
-      if (!controller.signal.aborted && this.store.finish(id,'completed',usage)) this.wake(id);
+      if (!controller.signal.aborted && this.store.finish(id,'completed',usage,calls)) this.wake(id);
     } catch {
       // Never put upstream errors, prompt contents or credentials in the public journal.
       if (!controller.signal.aborted && this.store.finish(id,'failed')) this.wake(id);

@@ -7,7 +7,7 @@ import {coordinationSchema, RunCoordinator} from './run-coordinator.js';
 import {appendReadyOutcome, installJournal} from './run-journal.js';
 import {installRunOrder, listRuns} from './run-list.js';
 import {installSessions, InvalidTurn, MissingResponseAgent, parseTurn, readSession, SessionBusy, UnknownSession, type Turn} from './session-turn.js';
-import type {ModelRequest, Usage} from './model.js';
+import type {FunctionCall, ModelRequest, Usage} from './model.js';
 import {queueSchema, TaskQueue} from './task-queue.js';
 import {transaction} from './transaction.js';
 
@@ -15,7 +15,7 @@ export type Snapshot = {id: string; status: 'accepted' | 'cancelled' | 'complete
 type Admission = {created:boolean; snapshot:Snapshot & {sessionId?:string}};
 
 export type ResponseTurn = {
-  body: object; text:string; model:string; previousId?:string; agentId?:string;
+  body: object; text:string; toolInput?:ModelRequest['messages']; model:string; previousId?:string; agentId?:string;
 };
 type PrepareSession = (agentId:string,history:ModelRequest['messages'])=>void;
 // Legacy responses have no session_turns row. Never infer a conversation from an old request.
@@ -48,6 +48,7 @@ export class RunStore {
         this.db.exec(`CREATE TABLE IF NOT EXISTS response_info (
           id TEXT PRIMARY KEY REFERENCES runs(id), model TEXT NOT NULL, created_at INTEGER NOT NULL
         ) STRICT`);
+        this.db.exec('CREATE TABLE IF NOT EXISTS response_calls(id TEXT PRIMARY KEY REFERENCES response_info(id), calls TEXT NOT NULL CHECK(json_valid(calls))) STRICT');
         installJournal(this.db);
         installRunOrder(this.db);
         this.db.exec(coordinationSchema);
@@ -122,11 +123,12 @@ export class RunStore {
 
   response(id: string) {
     // One SQLite snapshot for state, text and usage. JSON quoting preserves embedded NULs across the driver boundary.
-    const row = this.db.prepare(`SELECT r.model,r.created_at,r.sessionId,r.previousId,j.status,u.report,
+    const row = this.db.prepare(`SELECT r.model,r.created_at,r.sessionId,r.previousId,j.status,u.report,f.calls,
       json_quote(coalesce((SELECT group_concat(text,'' ORDER BY lastEventId) FROM generation_events WHERE id=r.id AND kind='assistant.delta'),'')) AS answer
-      FROM (${responseMetadata}) r JOIN run_journal j ON j.id=r.id LEFT JOIN generation_usage u ON u.id=r.id
+      FROM (${responseMetadata}) r JOIN run_journal j ON j.id=r.id LEFT JOIN generation_usage u ON u.id=r.id LEFT JOIN response_calls f ON f.id=r.id
       WHERE r.id=? ORDER BY j.lastEventId DESC LIMIT 1`).get(id);
     return row && {id,sessionId:row.sessionId as string|null,previousId:row.previousId as string|null,model:String(row.model),created_at:Number(row.created_at),status:row.status as Snapshot['status'],text:JSON.parse(String(row.answer)) as string,
+      calls:row.calls && row.status==='completed' ? JSON.parse(String(row.calls)) as FunctionCall[] : [],
       usage:row.report === null ? undefined : JSON.parse(String(row.report)) as Usage};
   }
 
@@ -153,7 +155,7 @@ export class RunStore {
   startResponse(key:string,turn:ResponseTurn,prepare:PrepareSession):Admission|undefined {
     return transaction(this.db,()=>{
       // Keep the original body for key comparison and the normalized user text for readSession.
-      const command={body:turn.body,text:turn.text};
+      const command={body:turn.body,text:turn.text,...(turn.toolInput && {toolInput:turn.toolInput})};
       const prior=this.prior('',key);
       if (prior) {
         if (this.responseInfo(String(prior.id))?.model !== turn.model) return undefined;
@@ -207,7 +209,13 @@ export class RunStore {
     return true;
   }
 
-  finish(id: string, outcome: 'completed' | 'failed', usage?: Usage) { return transaction(this.db, () => this.finishGeneration(id,outcome,usage)); }
+  finish(id: string, outcome: 'completed' | 'failed', usage?: Usage, calls?:readonly FunctionCall[]) {
+    return transaction(this.db,()=>{
+      if(!this.finishGeneration(id,outcome,usage)) return false;
+      if(calls?.length) this.db.prepare('INSERT INTO response_calls VALUES(?,?)').run(id,JSON.stringify(calls));
+      return true;
+    });
+  }
 
   /** Called by the single HTTP owner at startup, never by clients or queue connections. */
   failInterruptedGenerations() {
