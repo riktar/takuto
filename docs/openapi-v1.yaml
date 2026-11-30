@@ -1,0 +1,224 @@
+openapi: 3.1.0
+info:
+  title: Takuto Runs API
+  version: 1.0.0
+  description: >-
+    HTTP commands and a resumable Server-Sent Events journal per run.
+    The local reference server retains runs, events and keys across restarts on the same volume.
+    Only an explicit generate command invokes the server-configured model. Every request requires a Bearer token and an authorized workspace.
+security:
+  - ClientBearer: []
+    Workspace: []
+servers:
+  - url: http://127.0.0.1:3000/v1
+    description: Local reference server (default port)
+paths:
+  /runs:
+    post:
+      operationId: startRun
+      summary: Accept a new run or recover an earlier start
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: >-
+            Choose a fresh key for each intended run. Retry with the same key and
+            JSON object, including after a timeout. Whitespace and object member
+            order do not affect equality; array order matters. Keys are scoped to
+            the selected workspace across its authorized clients. Invalid requests do not reserve keys.
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        description: Up to 65536 bytes. For a new run, type generate is reserved; other JSON objects remain opaque. Previously recorded starts are recovered without reinterpreting their command.
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - {$ref: '#/components/schemas/Generate'}
+                - type: object
+                  not: {required: [type], properties: {type: {const: generate}}}
+            example: {task: example}
+      responses:
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '201':
+          description: New run. The first event is already recorded.
+          headers:
+            Location:
+              required: true
+              description: Path of the run resource.
+              schema: {type: string, format: uri-reference}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Run'}
+        '200': {$ref: '#/components/responses/Snapshot'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '409':
+          description: The key identifies a different command. No run was created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503':
+          description: Generation is disabled. No key has been reserved.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '413':
+          description: Command exceeds 65536 bytes.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '415':
+          description: Expected application/json.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+  /runs/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/RunId'}
+    get:
+      operationId: getRun
+      summary: Read the latest snapshot without changing the run
+      responses:
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '200': {$ref: '#/components/responses/Snapshot'}
+        '404': {$ref: '#/components/responses/UnknownRun'}
+  /runs/{id}/tasks:
+    parameters:
+      - {$ref: '#/components/parameters/RunId'}
+    get:
+      operationId: listRunTasks
+      summary: Read task outcomes without starting or retrying work
+      responses:
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '200':
+          description: Task summaries in enqueue order. An uncertain non-repeatable dispatch needs review.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, status, attempt]
+                  properties:
+                    id: {type: string}
+                    status: {type: string, enum: [queued, leased, exhausted, completed, cancelled, needs_review]}
+                    attempt: {type: integer, minimum: 0}
+        '404': {$ref: '#/components/responses/UnknownRun'}
+  /runs/{id}/cancel:
+    parameters:
+      - {$ref: '#/components/parameters/RunId'}
+    post:
+      operationId: cancelRun
+      summary: Cancel a run, returning the same terminal snapshot on retries
+      description: Cancels an accepted run; leaves an already terminal run unchanged. No body required.
+      responses:
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '200': {$ref: '#/components/responses/Snapshot'}
+        '404': {$ref: '#/components/responses/UnknownRun'}
+  /runs/{id}/events:
+    parameters:
+      - {$ref: '#/components/parameters/RunId'}
+    get:
+      operationId: observeRun
+      summary: Replay missing events and keep following the same journal
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          description: >-
+            Exclusive cursor for this run. Omit or use 0 to start at its first event.
+            Malformed or future cursors are rejected, never silently clamped.
+          schema: {type: string, pattern: '^(0|[1-9][0-9]*)$', default: '0'}
+      responses:
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '200':
+          description: >-
+            UTF-8 SSE. Event IDs start at 1 and increase by 1 per run. Event type is
+            run.accepted, run.completed, run.cancelled or run.failed with a JSON Run snapshot,
+            or assistant.delta with JSON {id, lastEventId, text}. Append text in cursor order.
+            lastEventId equals the SSE id. Comments have no cursor. After replay the connection
+            stays open for new events until the terminal event has been delivered.
+            Disconnecting never cancels or starts work.
+          content:
+            text/event-stream:
+              schema: {type: string}
+              example: |+
+                event: run.accepted
+                data: {"id":"example-id","status":"accepted","lastEventId":1}
+                id: 1
+
+        '204':
+          description: The supplied cursor is at the end of a terminal run. Stop reconnecting.
+        '400': {$ref: '#/components/responses/Invalid'}
+        '404': {$ref: '#/components/responses/UnknownRun'}
+components:
+  securitySchemes:
+    ClientBearer: {type: http, scheme: bearer}
+    Workspace: {type: apiKey, in: header, name: X-Takuto-Workspace, description: Workspace selector checked against token membership; not a credential by itself.}
+  parameters:
+    RunId:
+      name: id
+      in: path
+      required: true
+      description: Opaque ID returned by startRun.
+      schema: {type: string}
+  schemas:
+    Generate:
+      type: object
+      additionalProperties: false
+      required: [type, request]
+      properties:
+        type: {const: generate}
+        request:
+          type: object
+          additionalProperties: false
+          required: [messages, maxOutputTokens]
+          properties:
+            messages:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                additionalProperties: false
+                required: [role, text]
+                properties:
+                  role: {enum: [system, user, assistant]}
+                  text: {type: string}
+            maxOutputTokens: {type: integer, minimum: 1, maximum: 9007199254740991}
+            cacheThrough: {type: integer, minimum: 0, description: Index of the last message in the stable prefix. Must be less than the message count.}
+    Run:
+      type: object
+      required: [id, status, lastEventId]
+      properties:
+        id: {type: string}
+        status: {type: string, enum: [accepted, cancelled, completed, failed]}
+        lastEventId: {type: integer, minimum: 1, description: Latest event included in this snapshot.}
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string, description: Human-readable explanation. Branch on the HTTP status.}
+  responses:
+    Unauthorized:
+      description: Client credential is missing or invalid.
+    Forbidden:
+      description: Workspace is missing or not granted to this client.
+    Snapshot:
+      description: Current state of the identified run.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Run'}
+    Invalid:
+      description: Missing idempotency key, invalid command object or invalid event cursor.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    UnknownRun:
+      description: No such run in the selected workspace.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}

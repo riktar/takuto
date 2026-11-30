@@ -1,0 +1,131 @@
+import {serve} from '@hono/node-server';
+import {Hono} from 'hono';
+import {bodyLimit} from 'hono/body-limit';
+import {streamSSE} from 'hono/streaming';
+import {configuredProvider, providerSecrets, generationRequest, Generations, GenerationDisabled, InvalidGeneration} from './generation.js';
+import {RunStore} from './run-store.js';
+
+import {loadAccess, workspaceDirectory} from './workspace-access.js';
+
+function workspaceApi(directory:string, provider:ReturnType<typeof configuredProvider>) {
+  const app = new Hono().basePath('/v1');
+  const runs = new RunStore(directory);
+  const observers = new Map<string, Set<() => void>>();
+  const notify = (id: string) => {
+    for (const wake of observers.get(id) ?? []) wake();
+    observers.delete(id);
+  };
+  const generations = new Generations(runs,notify,providerSecrets(process.env));
+  const unknownRun = {error: 'Unknown run'};
+
+  app.post('/runs', bodyLimit({maxSize: 65536, onError: c => c.json({error: 'Command exceeds 64 KiB'}, 413)}), async c => {
+    const key = c.req.header('Idempotency-Key');
+    if (!key) return c.json({error: 'Idempotency-Key is required'}, 400);
+    if (c.req.header('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      return c.json({error: 'Expected application/json'}, 415);
+    }
+    const text = await c.req.text();
+    let command: unknown;
+    try { command = JSON.parse(text); } catch { return c.json({error: 'Expected a JSON object'}, 400); }
+    if (!command || typeof command !== 'object' || Array.isArray(command)) return c.json({error: 'Expected a JSON object'}, 400);
+    let request: ReturnType<typeof generationRequest>;
+    let result: ReturnType<RunStore['start']>;
+    try {
+      result = runs.start(key, text, () => {
+        request = generationRequest(command);
+        if (request && !provider) throw new GenerationDisabled('Generation is not configured');
+        return request !== undefined;
+      });
+    } catch (error) {
+      if (error instanceof InvalidGeneration) return c.json({error: error.message}, 400);
+      if (error instanceof GenerationDisabled) return c.json({error: error.message}, 503);
+      throw error;
+    }
+    if (!result) return c.json({error: 'Key already used for another command'}, 409);
+    if (result.created) {
+      const {id} = result.snapshot;
+      c.header('Location', `/v1/runs/${id}`);
+      if (request && provider) void generations.run(id,provider,request).catch(() => console.error('Unable to persist generation outcome'));
+    }
+    return c.json(result.snapshot, result.created ? 201 : 200);
+  });
+
+  app.get('/runs/:id', c => {
+    const run = runs.current(c.req.param('id'));
+    return run ? c.json(run) : c.json(unknownRun, 404);
+  });
+
+  app.get('/runs/:id/tasks', c => {
+    const id = c.req.param('id');
+    return runs.current(id) ? c.json(runs.tasks.summaries(id)) : c.json(unknownRun, 404);
+  });
+
+  app.post('/runs/:id/cancel', c => {
+    const id = c.req.param('id');
+    const run = runs.cancel(id);
+    if (!run) return c.json(unknownRun, 404);
+    generations.cancel(id);
+    notify(id);
+    return c.json(run);
+  });
+
+  app.get('/runs/:id/events', c => {
+    const id = c.req.param('id');
+    const run = runs.current(id);
+    if (!run) return c.json(unknownRun, 404);
+    const raw = c.req.header('Last-Event-ID') ?? '0';
+    let cursor = Number(raw);
+    if (!/^(0|[1-9]\d*)$/.test(raw) || cursor > run.lastEventId) return c.json({error: 'Invalid event cursor'}, 400);
+    if (cursor === run.lastEventId && run.status !== 'accepted') return c.body(null, 204);
+
+    return streamSSE(c, async stream => {
+      let wake: (() => void) | undefined;
+      stream.onAbort(() => wake?.());
+      await stream.write(': connected\n\n');
+      while (!stream.aborted) {
+        const next = runs.next(id, cursor);
+        if (next) {
+          await stream.writeSSE({id: String(next.lastEventId), event: next.kind, data: JSON.stringify(next.data)});
+          cursor = next.lastEventId;
+          if (next.terminal) return;
+        } else {
+          // No await between checking the journal and subscribing to its next append.
+          await new Promise<void>(resolve => {
+            // A separate worker can commit a terminal event without a local notification.
+            const listeners = observers.get(id) ?? new Set();
+            const onChange = () => {
+              clearTimeout(timer);
+              listeners.delete(onChange);
+              if (!listeners.size) observers.delete(id);
+              resolve();
+            };
+            const timer = setTimeout(onChange, 250);
+            wake = onChange;
+            listeners.add(onChange);
+            observers.set(id, listeners);
+          });
+          wake = undefined;
+        }
+      }
+    });
+  });
+
+  runs.failInterruptedGenerations();
+  return {app, close() { generations.close(); runs.close(); }};
+}
+
+export function serveReference() {
+  const access = loadAccess(process.env.TAKUTO_ACCESS_FILE);
+  const provider = configuredProvider(process.env);
+  const root = process.env.TAKUTO_DATA_DIR ?? '.takuto';
+  const spaces = new Map([...access.workspaces.keys()].map(name => [name,workspaceApi(workspaceDirectory(root,name),provider)]));
+  serve({hostname:'127.0.0.1',port:Number(process.env.TAKUTO_PORT ?? 3000),async fetch(request) {
+    const membership = access.authenticate(request.headers.get('Authorization'));
+    const workspace = request.headers.get('X-Takuto-Workspace');
+    if (!membership) return Response.json({error:'Authentication required'},{status:401,headers:{'WWW-Authenticate':'Bearer'}});
+    if (!workspace || !membership.has(workspace)) return Response.json({error:'Workspace access denied'},{status:403});
+    const response=await spaces.get(workspace)!.app.fetch(request);
+    response.headers.set('Cache-Control','private, no-store');
+    return response;
+  }}, info => console.log(`http://127.0.0.1:${info.port}/v1`)).once('close',() => { for (const space of spaces.values()) space.close(); });
+}

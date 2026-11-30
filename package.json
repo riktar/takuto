@@ -1,0 +1,53 @@
+{
+  "name": "takuto",
+  "version": "0.0.0",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": "^22.13.0 || >=24.0.0"
+  },
+  "bin": {
+    "takuto": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "docs/README.md",
+    "docs/architecture.md",
+    "docs/decisions/0001-stack.md",
+    "docs/openapi-v1.yaml",
+    "docs/persistence.md",
+    "docs/remote-api.md",
+    "docs/self-hosting.md",
+    "docs/testing-strategy.md",
+    "docs/workspace-security.md",
+    "docs/model-adapters.md",
+    "docs/tool-adapters.md",
+    "docs/executor-pool.md",
+    "docs/run-coordination.md"
+  ],
+  "scripts": {
+    "dev": "node --import=tsx src/cli.tsx",
+    "test": "node --import=tsx --test \"test/**/*.test.{ts,tsx}\"",
+    "lint": "eslint \"src/**/*.{ts,tsx}\" \"test/**/*.{ts,tsx}\" && validate-api docs/openapi-v1.yaml",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "ajv": "^8.20.0",
+    "eventsource-parser": "^4.1.3",
+    "hono": "^4.13.23",
+    "ink": "^8.0.0",
+    "react": "^19.3.1"
+  },
+  "devDependencies": {
+    "@seriousme/openapi-schema-validator": "^2.12.0",
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.3.3",
+    "eslint": "^10.15.0",
+    "tsx": "^4.23.15",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0"
+  }
+}

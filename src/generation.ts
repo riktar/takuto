@@ -1,0 +1,73 @@
+import {Ajv} from 'ajv';
+import type {ModelProvider, ModelRequest} from './model.js';
+import {createProvider, type Adapter} from './provider-adapters.js';
+import type {RunStore} from './run-store.js';
+
+const credentialVariables = {openai:'OPENAI_API_KEY', anthropic:'ANTHROPIC_API_KEY', gemini:'GEMINI_API_KEY', openrouter:'OPENROUTER_API_KEY'} satisfies Record<Adapter,string>;
+
+export function configuredProvider(env: NodeJS.ProcessEnv): ModelProvider | undefined {
+  const adapter = env.TAKUTO_PROVIDER;
+  if (!adapter) return undefined;
+  if (!Object.hasOwn(credentialVariables,adapter)) throw new Error('Unknown TAKUTO_PROVIDER');
+  const name = adapter as Adapter;
+  return createProvider(name,{model:env.TAKUTO_MODEL ?? '',apiKey:env[credentialVariables[name]] ?? ''});
+}
+
+const validate = new Ajv({ownProperties:true}).compile<{type:'generate'; request:ModelRequest}>({
+  type:'object', additionalProperties:false, required:['type','request'], properties:{
+    type:{const:'generate'}, request:{type:'object',additionalProperties:false,required:['messages','maxOutputTokens'],properties:{
+      messages:{type:'array',minItems:1,items:{type:'object',additionalProperties:false,required:['role','text'],properties:{role:{enum:['system','user','assistant']},text:{type:'string'}}}},
+      maxOutputTokens:{type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER}, cacheThrough:{type:'integer',minimum:0},
+    }},
+  },
+});
+
+export class InvalidGeneration extends Error {}
+export class GenerationDisabled extends Error {}
+
+export function generationRequest(command: object): ModelRequest | undefined {
+  if (!('type' in command) || command.type !== 'generate') return undefined;
+  if (!validate(command) || (command.request.cacheThrough ?? -1) >= command.request.messages.length) throw new InvalidGeneration('Invalid generation command');
+  return command.request;
+}
+
+/** The run owns its provider call. SSE observers only read committed events. */
+export class Generations {
+  private readonly active = new Map<string,AbortController>();
+  constructor(private readonly store: RunStore, private readonly wake: (id:string) => void, private readonly secrets: readonly string[] = []) {}
+
+  async run(id: string, provider: ModelProvider, request: ModelRequest) {
+    const controller = new AbortController();
+    this.active.set(id,controller);
+    let pending='';
+    try {
+      for await (const event of provider.stream(request,controller.signal)) {
+        if (controller.signal.aborted) return;
+        if ('text' in event && event.text) {
+          pending+=event.text;
+          let hold=0;
+          for(const secret of this.secrets) {
+            if(pending.includes(secret)) throw new Error('Credential in upstream output');
+            for(let n=Math.min(secret.length-1,pending.length);n>hold;n--) {
+              if(pending.endsWith(secret.slice(0,n))) {hold=n;break;}
+            }
+          }
+          const safe=pending.slice(0,pending.length-hold); pending=pending.slice(safe.length);
+          if(safe) { if(!this.store.delta(id,safe)) return; this.wake(id); }
+        }
+      }
+      if(pending && !controller.signal.aborted && this.store.delta(id,pending)) this.wake(id);
+      if (!controller.signal.aborted && this.store.finish(id,'completed')) this.wake(id);
+    } catch {
+      // Never put upstream errors, prompt contents or credentials in the public journal.
+      if (!controller.signal.aborted && this.store.finish(id,'failed')) this.wake(id);
+    } finally { this.active.delete(id); }
+  }
+
+  cancel(id: string) { this.active.get(id)?.abort(); }
+  close() { for (const controller of this.active.values()) controller.abort(); }
+}
+
+export function providerSecrets(env:NodeJS.ProcessEnv) {
+  return Object.values(credentialVariables).map(key=>env[key]).filter((v):v is string=>!!v);
+}
