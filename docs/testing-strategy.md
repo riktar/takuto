@@ -62,6 +62,8 @@ HTTP chunk boundaries.
 
 `test/responses.test.ts` checks the text-only Responses wire contract with the same child process and simulated upstream, including message translation, pre-admission failures, token scoping, cancellation and reads after restart.
 
+`test/generation-usage.test.ts` checks reported counters after restart, absent versus zero counts, retention across task cancellation, migration of version 1 response data and rejection of future journal versions.
+
 `test/session-turns.test.ts` covers session-scoped retries, exclusive replay, terminal-only history, crash recovery and headless model requests including their stable prefix.
 
 `test/run-monitoring.test.ts` checks listing across an upgrade, restart and concurrent arrivals between pages, status filtering, authorization and the public projection of recorded attempt usage.

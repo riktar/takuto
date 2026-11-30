@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Takuto text Responses API
-  version: 1.0.0
+  version: 1.1.0
   description: Non-streaming text generation with the server-configured provider. Separate from the native runs API.
 servers:
   - url: http://127.0.0.1:3000/v1
@@ -123,10 +123,22 @@ components:
             - type: object
               required: [code, message]
               properties: {code: {const: server_error}, message: {type: string}}
+        usage:
+          type: object
+          description: Token counters from the completed generation report. Missing counters are unknown, not zero. No total is inferred.
+          properties:
+            input_tokens: {type: integer, minimum: 0, description: Normalized prompt tokens including cache reads.}
+            output_tokens: {type: integer, minimum: 0}
+            total_tokens: {type: integer, minimum: 0}
+            input_tokens_details:
+              type: object
+              required: [cached_tokens]
+              properties:
+                cached_tokens: {type: integer, minimum: 0, description: Cache reads already counted in input_tokens when both are reported.}
         output:
           type: array
           maxItems: 1
-          description: One message for a completed response. Non-completed responses can have partial or no text. No usage report is available.
+          description: One message for a completed response. Non-completed responses can have partial or no text.
           items:
             type: object
             required: [id, type, role, status, content]

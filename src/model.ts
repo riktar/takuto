@@ -8,6 +8,7 @@ export interface ModelRequest {
 export interface Usage {
   inputTokens?: number;
   outputTokens?: number;
+  totalTokens?: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
   costUsd?: number;

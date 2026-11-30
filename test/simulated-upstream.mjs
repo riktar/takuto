@@ -10,6 +10,14 @@ globalThis.fetch = async (url, init) => {
   return new Response(new ReadableStream({start(controller) {
     const text = content => controller.enqueue(frame({choices:[{delta:{content}}]}));
     const prompt = request.messages.at(-1)?.content;
+    if (prompt === 'Report usage' || prompt === 'Report zeros') {
+      const reports = prompt === 'Report usage' ? [
+        {prompt_tokens:12, completion_tokens:1, prompt_tokens_details:{cached_tokens:4,cache_write_tokens:1}},
+        {completion_tokens:3, total_tokens:19, cost:0.02},
+      ] : [{prompt_tokens:0, completion_tokens:0}];
+      for (const usage of reports) controller.enqueue(frame({choices:[], usage}));
+      controller.enqueue(frame('[DONE]')); controller.close(); return;
+    }
     if (prompt === 'Say hello' || prompt === 'Inspect request') {
       if (prompt === 'Say hello') { text('Hel'); text('lo!'); }
       else text(JSON.stringify({messages: request.messages, limit: request.max_completion_tokens}));

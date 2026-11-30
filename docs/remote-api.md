@@ -37,7 +37,7 @@ console.log(result.output_text);
 
 `GET /responses/{id}` returns committed output, even after restart. `POST /responses/{id}/cancel` cancels active work and returns terminal state; repeating it leaves that state unchanged. Response IDs are also native run IDs. Native-only, unknown and foreign IDs yield the same 404 on Responses. A failed or cancelled generation may contain partial text; check `status` before treating it as a completed answer.
 
-See the [Responses OpenAPI contract](openapi-openai-compat.yaml) for the accepted fields. There is no streaming, conversation state, tool calling, structured output, sampling control or usage report here, and no `/chat/completions` route. Unsupported fields return 400 with `error.param`; a different model returns `404 model_not_found`. HTTP errors here use `{error:{message,type,param,code}}`, and every response carries `x-request-id`. Native endpoints retain their original error format.
+See the [Responses OpenAPI contract](openapi-openai-compat.yaml) for the accepted fields. The optional `usage` object contains only reported token counters: `input_tokens`, `output_tokens`, `total_tokens` and `input_tokens_details.cached_tokens`. A missing counter is unknown; a reported zero is returned as zero. There is no streaming, conversation state, tool calling, structured output or sampling control here, and no `/chat/completions` route. Unsupported fields return 400 with `error.param`; a different model returns `404 model_not_found`. HTTP errors here use `{error:{message,type,param,code}}`, and every response carries `x-request-id`. Native endpoints retain their original error format.
 
 ## Try a disconnection (POSIX shell and curl)
 

@@ -68,7 +68,7 @@ function chat(url: string, cacheMarker: (model: string) => Marker | undefined, r
       if (choice?.finish_reason === 'error') throw new Error('Provider reported a stream error');
       const u = f.usage;
       const events = reported({
-        inputTokens: u?.prompt_tokens, outputTokens: u?.completion_tokens,
+        inputTokens: u?.prompt_tokens, outputTokens: u?.completion_tokens, totalTokens: u?.total_tokens,
         cacheReadTokens: u?.prompt_tokens_details?.cached_tokens, cacheWriteTokens: u?.prompt_tokens_details?.cache_write_tokens,
         costUsd: reportsCost ? u?.cost : undefined,
       });
@@ -117,7 +117,7 @@ const gemini: Protocol = {
     const candidate = f.candidates?.[0];
     if (f.promptFeedback?.blockReason || (candidate?.finishReason && !['STOP', 'MAX_TOKENS'].includes(candidate.finishReason))) throw new Error('Gemini did not complete the generation');
     const u = f.usageMetadata;
-    const events = reported({inputTokens: u?.promptTokenCount, outputTokens: u?.candidatesTokenCount, cacheReadTokens: u?.cachedContentTokenCount});
+    const events = reported({inputTokens: u?.promptTokenCount, outputTokens: u?.candidatesTokenCount, totalTokens: u?.totalTokenCount, cacheReadTokens: u?.cachedContentTokenCount});
     for (const part of candidate?.content?.parts ?? []) if (!part.thought && typeof part.text === 'string') events.push({text: part.text});
     return {events, end: Boolean(candidate?.finishReason)};
   },

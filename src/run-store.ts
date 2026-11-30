@@ -7,7 +7,7 @@ import {coordinationSchema, RunCoordinator} from './run-coordinator.js';
 import {appendReadyOutcome, installJournal} from './run-journal.js';
 import {installRunOrder, listRuns} from './run-list.js';
 import {installSessions, InvalidTurn, parseTurn, readSession, SessionBusy, UnknownSession, type Turn} from './session-turn.js';
-import type {ModelRequest} from './model.js';
+import type {ModelRequest, Usage} from './model.js';
 import {queueSchema, TaskQueue} from './task-queue.js';
 import {transaction} from './transaction.js';
 
@@ -112,11 +112,13 @@ export class RunStore {
   }
 
   response(id: string) {
-    // One SQLite snapshot for state and text. JSON quoting preserves embedded NULs across the driver boundary.
-    const row = this.db.prepare(`SELECT r.model,r.created_at,j.status,
+    // One SQLite snapshot for state, text and usage. JSON quoting preserves embedded NULs across the driver boundary.
+    const row = this.db.prepare(`SELECT r.model,r.created_at,j.status,u.report,
       json_quote(coalesce((SELECT group_concat(text,'' ORDER BY lastEventId) FROM generation_events WHERE id=r.id AND kind='assistant.delta'),'')) AS answer
-      FROM response_info r JOIN run_journal j ON j.id=r.id WHERE r.id=? ORDER BY j.lastEventId DESC LIMIT 1`).get(id);
-    return row && {id,model:String(row.model),created_at:Number(row.created_at),status:row.status as Snapshot['status'],text:JSON.parse(String(row.answer)) as string};
+      FROM response_info r JOIN run_journal j ON j.id=r.id LEFT JOIN generation_usage u ON u.id=r.id
+      WHERE r.id=? ORDER BY j.lastEventId DESC LIMIT 1`).get(id);
+    return row && {id,model:String(row.model),created_at:Number(row.created_at),status:row.status as Snapshot['status'],text:JSON.parse(String(row.answer)) as string,
+      usage:row.report === null ? undefined : JSON.parse(String(row.report)) as Usage};
   }
 
   session(id:string) { return readSession(this.db,id); }
@@ -158,14 +160,15 @@ export class RunStore {
     });
   }
 
-  private finishGeneration(id: string, outcome: 'completed' | 'failed') {
+  private finishGeneration(id: string, outcome: 'completed' | 'failed', usage?: Usage) {
     if (!this.db.prepare('DELETE FROM active_generations WHERE id=?').run(id).changes) return false;
     this.db.prepare('INSERT INTO generation_outcomes VALUES(?,?)').run(id,outcome);
+    if (usage) this.db.prepare('INSERT INTO generation_usage(id,report) VALUES(?,?)').run(id,JSON.stringify(usage));
     this.db.prepare(appendReadyOutcome('?')).run(id);
     return true;
   }
 
-  finish(id: string, outcome: 'completed' | 'failed') { return transaction(this.db, () => this.finishGeneration(id,outcome)); }
+  finish(id: string, outcome: 'completed' | 'failed', usage?: Usage) { return transaction(this.db, () => this.finishGeneration(id,outcome,usage)); }
 
   /** Called by the single HTTP owner at startup, never by clients or queue connections. */
   failInterruptedGenerations() {

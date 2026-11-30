@@ -5,10 +5,10 @@ import {runModel} from '../src/model.js';
 
 const request = {messages:[{role:'user',text:'Hello'}], maxOutputTokens:64} as const;
 const fixtures = {
-  openai: {path:'/v1/chat/completions', frames:[{choices:[{delta:{content:'café'}}], usage:{prompt_tokens:80, completion_tokens:5, prompt_tokens_details:{cached_tokens:12, cache_write_tokens:0}}}, '[DONE]'], usage:{inputTokens:80, outputTokens:5, cacheReadTokens:12, cacheWriteTokens:0}},
+  openai: {path:'/v1/chat/completions', frames:[{choices:[{delta:{content:'café'}}], usage:{prompt_tokens:80, completion_tokens:5, total_tokens:85, prompt_tokens_details:{cached_tokens:12, cache_write_tokens:0}}}, '[DONE]'], usage:{inputTokens:80, outputTokens:5, totalTokens:85, cacheReadTokens:12, cacheWriteTokens:0}},
   openrouter: {path:'/api/v1/chat/completions', frames:[{choices:[{delta:{content:'café'}}]}, {choices:[], usage:{cost:0.002, completion_tokens:5}}, '[DONE]'], usage:{outputTokens:5, costUsd:0.002}},
   anthropic: {path:'/v1/messages', frames:[{type:'message_start',message:{usage:{input_tokens:3,cache_creation_input_tokens:60,cache_read_input_tokens:17,output_tokens:0}}},{type:'content_block_delta',delta:{type:'text_delta',text:'café'}},{type:'message_delta',usage:{output_tokens:5}},{type:'message_stop'}], usage:{inputTokens:80, cacheWriteTokens:60, cacheReadTokens:17, outputTokens:5}},
-  gemini: {path:'/v1beta/models/test:streamGenerateContent?alt=sse', frames:[{candidates:[{content:{parts:[{thought:true,text:'internal'},{text:'café'}]},finishReason:'STOP'}],usageMetadata:{promptTokenCount:80,cachedContentTokenCount:17,candidatesTokenCount:5}}], usage:{inputTokens:80,cacheReadTokens:17,outputTokens:5}},
+  gemini: {path:'/v1beta/models/test:streamGenerateContent?alt=sse', frames:[{candidates:[{content:{parts:[{thought:true,text:'internal'},{text:'café'}]},finishReason:'STOP'}],usageMetadata:{promptTokenCount:80,cachedContentTokenCount:17,candidatesTokenCount:5,totalTokenCount:93}}], usage:{inputTokens:80,cacheReadTokens:17,outputTokens:5,totalTokens:93}},
 };
 
 for (const adapter of Object.keys(fixtures) as Adapter[]) test(`${adapter} authenticates a bounded streaming request and reads reported usage across fragmented UTF-8 frames`, async () => {

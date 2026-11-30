@@ -11,8 +11,15 @@ const eventsTable = `CREATE TABLE generation_events (
 /** Called under the schema writer lock. Never synthesize cursors for historical task rows. */
 export function installJournal(db:DatabaseSync) {
   const version=db.prepare('PRAGMA user_version').get()!.user_version;
-  if(version===1) return;
-  if(version!==0) throw new Error('Unsupported run journal version');
+  if(version===2) return;
+  if(version!==0 && version!==1) throw new Error('Unsupported run journal version');
+  if(version===0) installVersionOne(db);
+  db.exec(`CREATE TABLE generation_usage (id TEXT PRIMARY KEY REFERENCES runs(id),
+    report TEXT NOT NULL CHECK(json_valid(report))) STRICT;
+    PRAGMA user_version=2;`);
+}
+
+function installVersionOne(db:DatabaseSync) {
   const legacy=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='generation_events'").get();
   if(legacy) db.exec(`DROP TRIGGER IF EXISTS settle_delegations; DROP TRIGGER IF EXISTS cancel_coordination;
     DROP VIEW IF EXISTS run_journal;

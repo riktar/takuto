@@ -1,5 +1,5 @@
 import {Ajv} from 'ajv';
-import type {ModelProvider, ModelRequest} from './model.js';
+import type {ModelProvider, ModelRequest, Usage} from './model.js';
 import {createProvider, type Adapter} from './provider-adapters.js';
 import {modelTurn, type ResolveAgent} from './session-turn.js';
 import type {RunStore} from './run-store.js';
@@ -66,10 +66,13 @@ export class Generations {
     const controller = new AbortController();
     this.active.set(id,controller);
     let pending='';
+    let usage: Usage | undefined;
     try {
       for await (const event of provider.stream(request,controller.signal)) {
         if (controller.signal.aborted) return;
-        if ('text' in event && event.text) {
+        if ('usage' in event) {
+          usage = {...usage, ...event.usage};
+        } else if (event.text) {
           pending+=event.text;
           let hold=0;
           for(const secret of this.secrets) {
@@ -83,7 +86,7 @@ export class Generations {
         }
       }
       if(pending && !controller.signal.aborted && this.store.delta(id,pending)) this.wake(id);
-      if (!controller.signal.aborted && this.store.finish(id,'completed')) this.wake(id);
+      if (!controller.signal.aborted && this.store.finish(id,'completed',usage)) this.wake(id);
     } catch {
       // Never put upstream errors, prompt contents or credentials in the public journal.
       if (!controller.signal.aborted && this.store.finish(id,'failed')) this.wake(id);

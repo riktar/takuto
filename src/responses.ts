@@ -58,9 +58,13 @@ function translate(body: Record<string,unknown>): ModelRequest {
 }
 
 function envelope(row: NonNullable<ReturnType<RunStore['response']>>) {
-  const {id,model,created_at,status,text} = row;
+  const {id,model,created_at,status,text,usage} = row;
   const complete = status === 'completed';
   return {id,object:'response',model,created_at,status:status === 'accepted' ? 'in_progress' : status,
+    usage:usage && {
+      input_tokens:usage.inputTokens, output_tokens:usage.outputTokens, total_tokens:usage.totalTokens,
+      input_tokens_details:usage.cacheReadTokens === undefined ? undefined : {cached_tokens:usage.cacheReadTokens},
+    },
     error:status === 'failed' ? {code:'server_error',message:'Generation failed'} : null,
     output:complete || text ? [{id:`msg_${id}`,type:'message',role:'assistant',status:complete ? 'completed' : status === 'accepted' ? 'in_progress' : 'incomplete',
       content:[{type:'output_text',text,annotations:[]}]}] : []};

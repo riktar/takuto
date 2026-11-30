@@ -30,6 +30,10 @@ On first upgraded open, existing keys are copied to the workspace scope of `run_
 
 Stop the server and workers together, take a cold backup, and upgrade both before reopening the volume. `installJournal` (`src/run-journal.ts`) widens the event-kind constraint and replaces the journal view under one SQLite writer lock. It copies existing public rows with their original IDs and text; it does not backfill historical task transitions. Saved cursors remain valid. New progress starts with the next per-run ID. Do not run older binaries against the upgraded volume; restore the pre-upgrade backup to roll back.
 
+The current journal has `PRAGMA user_version=2`. Under the same schema lock, version 0 first receives the version 1 journal described above. The 1-to-2 migration adds `generation_usage`, keyed by run ID, without rewriting events, changing cursors or backfilling usage. A version 2 journal reopens without migration; unknown versions are rejected.
+
+Finishing a successful provider stream commits its normalized report, if any, in the same transaction as the generation outcome. Only the latest reported value per field is kept, not individual frames. Old generations, interrupted streams and providers that report nothing have no usage row. The report stays with the run on the workspace volume across restarts and cancellation of any remaining tasks; there is no separate expiry. It is not an executor assignment or a public SSE event.
+
 ## Runtime queue contract
 
 `RunStore.tasks` exposes `TaskQueue` in `src/task-queue.ts`. Task summaries and recorded attempt usage are readable over HTTP; queue mutation is internal. The run listing uses `run_order`, initialized once from legacy insertion order under the schema writer lock. Each subsequent acceptance appends an immutable position in the same transaction via a trigger; status and event cursors are still read from the journal. Accepting a command does not enqueue a task. The public HTTP generation command runs separately from this queue; model steps explicitly enqueued by the workspace worker do not.

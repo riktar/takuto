@@ -18,6 +18,8 @@ const result = await runModel(simulatedProvider(['Hello', '!']), request);
 
 To make a real request, construct `createProvider('openrouter', {model, apiKey})` from `dist/provider-adapters.js` and pass it instead of the simulator. `model` is the provider's exact model ID, e.g. `anthropic/claude-sonnet-4-6` on OpenRouter versus `claude-sonnet-4-6` on Anthropic. There is no default billable model, automatic retry or provider discovery. Use `provider.stream(request, signal)` to receive text deltas and usage updates incrementally; `runModel` collects them. Missing usage or cost is unknown, not zero. Reported cache reads and writes are subsets of input tokens; do not add them to the normalized input total. An incomplete stream fails rather than committing a partial answer as complete.
 
+For server-owned generations (`generate`, `turn` and Responses), a completed stream's normalized usage is persisted in the workspace journal's `generation_usage` table. Reports can span frames: a later value replaces the previous value for that counter without clearing other counters. Responses exposes the reported input, output, total and cache-read counts; it does not derive a missing total, estimate a cost or add cache reads to input a second time. Executor assignments keep their own per-attempt usage records.
+
 ## Server configuration
 
 Set `TAKUTO_PROVIDER` and `TAKUTO_MODEL` in the server environment before running `node dist/cli.js serve-reference`. Use the exact model ID offered by your account and supply only the selected adapter's credential:
