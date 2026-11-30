@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Takuto text Responses API
-  version: 1.1.0
-  description: Non-streaming text generation with the server-configured provider. Separate from the native runs API.
+  version: 1.2.0
+  description: Journal-backed text generation (JSON or SSE) with the server-configured provider. Separate from the native runs API.
 servers:
   - url: http://127.0.0.1:3000/v1
 security:
@@ -13,7 +13,7 @@ paths:
       - $ref: '#/components/parameters/Workspace'
     post:
       operationId: createResponse
-      summary: Generate text and return the terminal response
+      summary: Generate text and return JSON, or stream committed output
       parameters:
         - name: Idempotency-Key
           in: header
@@ -27,7 +27,16 @@ paths:
             schema: {$ref: '#/components/schemas/Create'}
             example: {model: configured-model, input: Say hello}
       responses:
-        '200': {$ref: '#/components/responses/Response'}
+        '200':
+          description: Terminal JSON by default; UTF-8 Server-Sent Events for stream=true.
+          headers:
+            x-request-id: {required: true, schema: {type: string, format: uuid}}
+            Cache-Control: {required: true, schema: {const: 'private, no-store'}}
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Response'}}
+            text/event-stream:
+              schema: {type: string}
+              x-event-payload: {$ref: '#/components/schemas/StreamEvent'}
         '400': {$ref: '#/components/responses/Error'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Error'}
@@ -82,7 +91,7 @@ components:
         model: {type: string, minLength: 1, description: Exact server-configured model ID.}
         instructions: {type: string, description: Prepended as a system message.}
         max_output_tokens: {type: integer, minimum: 1, maximum: 9007199254740991, default: 1024}
-        stream: {const: false}
+        stream: {type: boolean, default: false}
         input:
           oneOf:
             - {type: string}
@@ -139,22 +148,75 @@ components:
           type: array
           maxItems: 1
           description: One message for a completed response. Non-completed responses can have partial or no text.
-          items:
-            type: object
-            required: [id, type, role, status, content]
-            properties:
-              id: {type: string}
-              type: {const: message}
-              role: {const: assistant}
-              status: {enum: [in_progress, completed, incomplete]}
-              content:
-                type: array
-                minItems: 1
-                maxItems: 1
-                items:
-                  type: object
-                  required: [type, text, annotations]
-                  properties: {type: {const: output_text}, text: {type: string}, annotations: {type: array, maxItems: 0}}
+          items: {$ref: '#/components/schemas/Message'}
+    Message:
+      type: object
+      required: [id, type, role, status, content]
+      properties:
+        id: {type: string}
+        type: {const: message}
+        role: {const: assistant}
+        status: {enum: [in_progress, completed, incomplete]}
+        content:
+          type: array
+          description: Empty on output_item.added; otherwise one committed text part.
+          maxItems: 1
+          items: {$ref: '#/components/schemas/TextPart'}
+    TextPart:
+      type: object
+      required: [type, text, annotations]
+      properties: {type: {const: output_text}, text: {type: string}, annotations: {type: array, maxItems: 0}}
+    StreamEvent:
+      externalDocs: {url: 'https://developers.openai.com/api/reference/resources/responses', description: Official create-response streaming example and ResponseStreamEvent domain types.}
+      description: |
+        Each SSE event name equals the type of its JSON data. No SSE id or [DONE] sentinel.
+        Takuto numbers emitted events from zero in increments of one; this is not a journal cursor.
+        Order for successful text: response.created, response.in_progress, response.output_item.added,
+        response.content_part.added, zero or more response.output_text.delta events, response.output_text.done,
+        response.content_part.done, response.output_item.done, response.completed. All item/part indices are zero.
+        Creation and progress describe admission, never later output or usage, including during replay.
+        A committed upstream failure emits response.failed with failed status and any partial output, without success events.
+        Cancellation closes the stream without a terminal response event: the official HTTP union has no cancellation event.
+        Read GET /responses/{id} to distinguish cancellation from a lost connection. A disconnect does not cancel the run.
+        Retry the same POST body and Idempotency-Key to replay from the beginning and follow live without dispatching again.
+        Last-Event-ID is ignored here; only native /runs/{id}/events supports resuming mid-stream.
+      type: object
+      required: [type, sequence_number]
+      properties:
+        sequence_number: {type: integer, minimum: 0}
+      oneOf:
+        - required: [response]
+          properties:
+            type: {enum: [response.created, response.in_progress, response.completed, response.failed]}
+            response: {$ref: '#/components/schemas/Response'}
+        - required: [output_index, item]
+          properties:
+            type: {enum: [response.output_item.added, response.output_item.done]}
+            output_index: {const: 0}
+            item: {$ref: '#/components/schemas/Message'}
+        - required: [output_index, item_id, content_index, part]
+          properties:
+            type: {enum: [response.content_part.added, response.content_part.done]}
+            output_index: {const: 0}
+            item_id: {type: string}
+            content_index: {const: 0}
+            part: {$ref: '#/components/schemas/TextPart'}
+        - required: [output_index, item_id, content_index, delta, logprobs]
+          properties:
+            type: {const: response.output_text.delta}
+            output_index: {const: 0}
+            item_id: {type: string}
+            content_index: {const: 0}
+            delta: {type: string}
+            logprobs: {type: array, maxItems: 0}
+        - required: [output_index, item_id, content_index, text, logprobs]
+          properties:
+            type: {const: response.output_text.done}
+            output_index: {const: 0}
+            item_id: {type: string}
+            content_index: {const: 0}
+            text: {type: string}
+            logprobs: {type: array, maxItems: 0}
     Error:
       type: object
       required: [error]

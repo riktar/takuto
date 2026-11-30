@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {envelope, streamResponse} from './response-output.js';
 import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {GenerationDisabled, type Generations} from './generation.js';
@@ -43,7 +44,7 @@ function translate(body: Record<string,unknown>): ModelRequest {
   if (record(body.text) && Object.hasOwn(body.text,'format')) throw new InvalidField('text.format');
   fields(body,['model','input','instructions','max_output_tokens','stream']);
   if (typeof body.model !== 'string' || !body.model) throw new InvalidField('model');
-  if (body.stream !== undefined && body.stream !== false) throw new InvalidField('stream');
+  if (body.stream !== undefined && typeof body.stream !== 'boolean') throw new InvalidField('stream');
   const limit = body.max_output_tokens === undefined ? 1024 : body.max_output_tokens;
   if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1) throw new InvalidField('max_output_tokens');
   const messages: ModelRequest['messages'][number][] = [];
@@ -55,19 +56,6 @@ function translate(body: Record<string,unknown>): ModelRequest {
   else if (Array.isArray(body.input) && body.input.length) messages.push(...body.input.map(message));
   else throw new InvalidField('input');
   return {messages,maxOutputTokens:limit};
-}
-
-function envelope(row: NonNullable<ReturnType<RunStore['response']>>) {
-  const {id,model,created_at,status,text,usage} = row;
-  const complete = status === 'completed';
-  return {id,object:'response',model,created_at,status:status === 'accepted' ? 'in_progress' : status,
-    usage:usage && {
-      input_tokens:usage.inputTokens, output_tokens:usage.outputTokens, total_tokens:usage.totalTokens,
-      input_tokens_details:usage.cacheReadTokens === undefined ? undefined : {cached_tokens:usage.cacheReadTokens},
-    },
-    error:status === 'failed' ? {code:'server_error',message:'Generation failed'} : null,
-    output:complete || text ? [{id:`msg_${id}`,type:'message',role:'assistant',status:complete ? 'completed' : status === 'accepted' ? 'in_progress' : 'incomplete',
-      content:[{type:'output_text',text,annotations:[]}]}] : []};
 }
 
 export function responsesApi(runs: RunStore, generations: Generations, provider: ModelProvider | undefined, model: string | undefined,
@@ -92,6 +80,7 @@ export function responsesApi(runs: RunStore, generations: Generations, provider:
     const admission = generations.start(key,raw,provider,() => request,model);
     if (!admission) return responseError(409,'Key already used for another command');
     const {id} = admission.snapshot;
+    if (body.stream === true) return streamResponse(c,runs,id,wait);
     while (runs.current(id)!.status === 'accepted') {
       c.req.raw.signal.throwIfAborted();
       await wait(id,c.req.raw.signal);

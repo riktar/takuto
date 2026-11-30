@@ -33,11 +33,23 @@ const result = await client.responses.create({
 console.log(result.output_text);
 ```
 
-`POST /responses` waits for a terminal run and returns JSON, not SSE. `input` can instead be an ordered array of text messages; `instructions` becomes the leading system message. `max_output_tokens` defaults to 1,024. Omit the workspace header only if the token has exactly one grant. If retrying a create after a timeout, send the same `Idempotency-Key` and JSON body; omitting the key requests a new run.
+By default `POST /responses` waits for a terminal run and returns JSON. `input` can instead be an ordered array of text messages; `instructions` becomes the leading system message. `max_output_tokens` defaults to 1,024. Omit the workspace header only if the token has exactly one grant. If retrying a create after a timeout, send the same `Idempotency-Key` and JSON body; omitting the key requests a new run.
+
+For live text, set `stream: true` and iterate over the result:
+
+```js
+const events = await client.responses.create({model: process.env.TAKUTO_MODEL, input: 'Say hello', stream: true});
+for await (const event of events) {
+  if (event.type === 'response.created') console.log(event.response.id);
+  if (event.type === 'response.output_text.delta') process.stdout.write(event.delta);
+}
+```
+
+A disconnect ends observation only. Retrieve the ID from `response.created` to read the current response, or repeat the same body and idempotency key to replay the **whole** stream. Sequence numbers start at zero; `Last-Event-ID` cannot resume a Responses stream. Treat `response.completed` as success and `response.failed` as failure. On EOF without either event, retrieve the response: cancellation closes the stream without inventing a cancellation event.
 
 `GET /responses/{id}` returns committed output, even after restart. `POST /responses/{id}/cancel` cancels active work and returns terminal state; repeating it leaves that state unchanged. Response IDs are also native run IDs. Native-only, unknown and foreign IDs yield the same 404 on Responses. A failed or cancelled generation may contain partial text; check `status` before treating it as a completed answer.
 
-See the [Responses OpenAPI contract](openapi-openai-compat.yaml) for the accepted fields. The optional `usage` object contains only reported token counters: `input_tokens`, `output_tokens`, `total_tokens` and `input_tokens_details.cached_tokens`. A missing counter is unknown; a reported zero is returned as zero. There is no streaming, conversation state, tool calling, structured output or sampling control here, and no `/chat/completions` route. Unsupported fields return 400 with `error.param`; a different model returns `404 model_not_found`. HTTP errors here use `{error:{message,type,param,code}}`, and every response carries `x-request-id`. Native endpoints retain their original error format.
+See the [Responses OpenAPI contract](openapi-openai-compat.yaml) for the accepted fields. The optional `usage` object contains only reported token counters: `input_tokens`, `output_tokens`, `total_tokens` and `input_tokens_details.cached_tokens`. A missing counter is unknown; a reported zero is returned as zero. There is no conversation state, tool calling, structured output or sampling control here, and no `/chat/completions` route. Unsupported fields return 400 with `error.param`; a different model returns `404 model_not_found`. HTTP errors here use `{error:{message,type,param,code}}`, and every response carries `x-request-id`. Native endpoints retain their original error format.
 
 ## Try a disconnection (POSIX shell and curl)
 

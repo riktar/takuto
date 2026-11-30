@@ -6,6 +6,7 @@ import {streamSSE} from 'hono/streaming';
 import {configuredProvider, providerSecrets, generationRequest, Generations, GenerationDisabled, InvalidGeneration} from './generation.js';
 import {InvalidTurn, SessionBusy, UnknownSession, type ResolveAgent} from './session-turn.js';
 import {responsesApi, responseError} from './responses.js';
+import {followJournal} from './journal-reader.js';
 import {RunStore} from './run-store.js';
 
 import {loadAccess, workspaceDirectory} from './workspace-access.js';
@@ -127,7 +128,7 @@ function workspaceApi(directory:string, provider:ReturnType<typeof configuredPro
     const run = runs.current(id);
     if (!run) return c.json(unknownRun, 404);
     const raw = c.req.header('Last-Event-ID') ?? '0';
-    let cursor = Number(raw);
+    const cursor = Number(raw);
     if (!/^(0|[1-9]\d*)$/.test(raw) || cursor > run.lastEventId) return c.json({error: 'Invalid event cursor'}, 400);
     if (cursor === run.lastEventId && run.status !== 'accepted') return c.body(null, 204);
 
@@ -135,16 +136,8 @@ function workspaceApi(directory:string, provider:ReturnType<typeof configuredPro
       const disconnect = new AbortController();
       stream.onAbort(() => disconnect.abort());
       await stream.write(': connected\n\n');
-      while (!stream.aborted) {
-        const next = runs.next(id, cursor);
-        if (next) {
-          await stream.writeSSE({id: String(next.lastEventId), event: next.kind, data: JSON.stringify(next.data)});
-          cursor = next.lastEventId;
-          if (next.terminal) return;
-        } else {
-          // No await between checking the journal and subscribing to its next append.
-          await wait(id,disconnect.signal);
-        }
+      for await (const next of followJournal(runs,id,cursor,wait,disconnect.signal)) {
+        await stream.writeSSE({id: String(next.lastEventId), event: next.kind, data: JSON.stringify(next.data)});
       }
     });
   });

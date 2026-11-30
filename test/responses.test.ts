@@ -61,7 +61,7 @@ test('model and unsupported fields fail before provider invocation, run creation
   assert.equal(mismatch.type,'invalid_request_error'); assert.equal(mismatch.code,'model_not_found'); assert.equal(mismatch.param,'model');
   const cases: [object,string][] = [
     ...['tools','reasoning','temperature','top_p','background','conversation','apiKey','provider','previous_response_id','store'].map((p):[object,string] => [{...valid,[p]:null},p]),
-    [{...valid,text:{format:{type:'json_object'}}},'text.format'], [{...valid,stream:true},'stream'],
+    [{...valid,text:{format:{type:'json_object'}}},'text.format'], [{...valid,stream:'true'},'stream'],
     [{input:'hello'},'model'], [{model},'input'], [{...valid,max_output_tokens:0},'max_output_tokens'],
     [{model,input:[{role:'user',content:[{type:'input_image',image_url:'unused'}]}]},'input[0].content[0].type'],
   ];
