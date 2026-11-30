@@ -37,6 +37,18 @@ export class Generations {
   private readonly active = new Map<string,AbortController>();
   constructor(private readonly store: RunStore, private readonly wake: (id:string) => void, private readonly secrets: readonly string[] = [], private readonly resolveAgent:ResolveAgent = () => ({})) {}
 
+  /** Admit through the workspace key transaction; never dispatch a recovered run twice. */
+  start(key: string, commandText: string, provider: ModelProvider | undefined, prepare: () => ModelRequest | undefined, responseModel?: string) {
+    let request: ModelRequest | undefined;
+    const result = this.store.start(key,commandText,() => {
+      request = prepare();
+      if (request && !provider) throw new GenerationDisabled('Generation is not configured');
+      return request !== undefined;
+    },responseModel);
+    if (result?.created && request && provider) void this.run(result.snapshot.id,provider,request).catch(() => console.error('Unable to persist generation outcome'));
+    return result;
+  }
+
   /** Shared by HTTP and trusted workspace jobs. Only the winner of admission invokes the provider. */
   startTurn(key:string,command:object,provider:ModelProvider|undefined) {
     let request:ModelRequest|undefined;

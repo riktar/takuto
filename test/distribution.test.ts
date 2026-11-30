@@ -33,7 +33,7 @@ test('the npm tarball contains the executable, MIT license, and self-hosting gui
   assert.equal(archive.version, packageJson.version);
   assert.equal(packageJson.engines.node, '^22.13.0 || >=24.0.0');
   const paths = new Set(archive.files.map(file => file.path));
-  for (const path of ['dist/cli.js', 'dist/reference-server.js', 'LICENSE', 'docs/self-hosting.md', 'docs/openapi-v1.yaml']) {
+  for (const path of ['dist/cli.js', 'dist/reference-server.js', 'LICENSE', 'docs/self-hosting.md', 'docs/openapi-v1.yaml', 'docs/openapi-openai-compat.yaml', 'docs/decisions/0002-openai-compatible-surface.md']) {
     assert.ok(paths.has(path), `${path} must be shipped`);
   }
   assert.ok([...paths].every(path => ['LICENSE', 'README.md', 'package.json'].includes(path) || /^(dist|docs)\//.test(path)));

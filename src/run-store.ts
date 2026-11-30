@@ -36,6 +36,9 @@ export class RunStore {
           CREATE TABLE IF NOT EXISTS active_generations (id TEXT PRIMARY KEY REFERENCES runs(id)) STRICT;
           ${queueSchema}
         `);
+        this.db.exec(`CREATE TABLE IF NOT EXISTS response_info (
+          id TEXT PRIMARY KEY REFERENCES runs(id), model TEXT NOT NULL, created_at INTEGER NOT NULL
+        ) STRICT`);
         installJournal(this.db);
         installRunOrder(this.db);
         this.db.exec(coordinationSchema);
@@ -91,12 +94,29 @@ export class RunStore {
     return this.current(id)!;
   }
 
-  start(key: string, commandText: string, isNewGeneration?: () => boolean) {
+  start(key: string, commandText: string, isNewGeneration?: () => boolean, responseModel?: string) {
     return transaction(this.db, () => {
       const prior=this.prior('',key);
-      if (prior) return this.recover(prior,JSON.parse(commandText));
-      return {created:true,snapshot:this.accept('',key,commandText,isNewGeneration?.() ?? false)};
+      if (prior) {
+        if (this.responseInfo(String(prior.id))?.model !== responseModel) return undefined;
+        return this.recover(prior,JSON.parse(commandText));
+      }
+      const snapshot = this.accept('',key,commandText,isNewGeneration?.() ?? false);
+      if (responseModel !== undefined) this.db.prepare('INSERT INTO response_info VALUES(?,?,unixepoch())').run(snapshot.id,responseModel);
+      return {created:true,snapshot};
     });
+  }
+
+  responseInfo(id: string) {
+    return this.db.prepare('SELECT model,created_at FROM response_info WHERE id=?').get(id);
+  }
+
+  response(id: string) {
+    // One SQLite snapshot for state and text. JSON quoting preserves embedded NULs across the driver boundary.
+    const row = this.db.prepare(`SELECT r.model,r.created_at,j.status,
+      json_quote(coalesce((SELECT group_concat(text,'' ORDER BY lastEventId) FROM generation_events WHERE id=r.id AND kind='assistant.delta'),'')) AS answer
+      FROM response_info r JOIN run_journal j ON j.id=r.id WHERE r.id=? ORDER BY j.lastEventId DESC LIMIT 1`).get(id);
+    return row && {id,model:String(row.model),created_at:Number(row.created_at),status:row.status as Snapshot['status'],text:JSON.parse(String(row.answer)) as string};
   }
 
   session(id:string) { return readSession(this.db,id); }

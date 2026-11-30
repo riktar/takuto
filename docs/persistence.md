@@ -12,9 +12,11 @@ Node's built-in SQLite driver uses write-ahead logging (WAL) with full synchroni
 
 ## Generation recovery
 
-For a generate or turn command the acceptance transaction also marks the generation active. Each assistant text fragment commits before SSE readers are notified. The run journal combines the original acceptance/cancellation rows and the new generation events without renumbering existing cursors. Finishing a generation removes its active marker and records its outcome atomically, fencing late model output. The public terminal event commits with the last outstanding work; a finished generation waiting for tasks is not restarted.
+For a Responses request or a generate or turn command the acceptance transaction also marks the generation active. Each assistant text fragment commits before SSE readers are notified. The run journal combines the original acceptance/cancellation rows and the new generation events without renumbering existing cursors. Finishing a generation removes its active marker and records its outcome atomically, fencing late model output. The public terminal event commits with the last outstanding work; a finished generation waiting for tasks is not restarted.
 
 At HTTP startup, only generations still marked active are marked failed. A crash can happen on either side of a billable provider call, so recovery preserves the confirmed prefix and never reissues the request. Older opaque commands have no marker and are never interpreted as unfinished generation.
+
+The Responses admission also records the configured model and creation timestamp in `response_info` under the same transaction. Its output is a projection of committed assistant deltas, not a second copy. Native-only runs have no response metadata.
 
 ## Conversation sessions
 

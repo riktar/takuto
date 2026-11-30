@@ -19,7 +19,7 @@ export async function volume(t: TestContext) {
   const assigned=join(directory,'workspaces','ws-red');
   await mkdir(assigned,{recursive:true});
   const access=join(directory,'access.json');
-  await writeFile(access,JSON.stringify({workspaces:{red:{},blue:{}},clients:[['alice','red'],['bob','blue']].map(([client,space])=>({tokenSha256:createHash('sha256').update('fixture-'+client).digest('hex'),workspaces:[space]}))}));
+  await writeFile(access,JSON.stringify({workspaces:{red:{},blue:{}},clients:[['alice','red'],['bob','blue'],['multi','red','blue']].map(([client,...workspaces])=>({tokenSha256:createHash('sha256').update('fixture-'+client).digest('hex'),workspaces}))}));
   const processes = new Set<() => Promise<void>>();
   t.after(async () => {
     await Promise.all([...processes].map(stop => stop()));

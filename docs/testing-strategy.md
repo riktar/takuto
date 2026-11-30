@@ -21,7 +21,7 @@ node dist/cli.js
 ```
 
 `npm ci` uses the checked-in lockfile. Lint checks TypeScript with ESLint and the
-public API document against the OpenAPI schema with `validate-api`. The last
+native and Responses API documents against the OpenAPI schema with `validate-api`. The last
 command is a smoke check of the built entry point: it prints the ASCII Takuto
 wordmark and ends with `takuto` and the version in `package.json`.
 
@@ -59,6 +59,8 @@ and invalid requests. Only the wire contract matters, not SSE field ordering or
 HTTP chunk boundaries.
 
 `test/generation.test.ts` exercises the HTTP-to-provider path offline. The child process uses the OpenRouter adapter with a controlled fetch stream: the test withholds the final fragment until the client has observed the first one. It checks the call count across retry and reconnect, cancellation, failure, crash recovery and replay of a pre-generation database. No provider billing or live credentials are tested.
+
+`test/responses.test.ts` checks the text-only Responses wire contract with the same child process and simulated upstream, including message translation, pre-admission failures, token scoping, cancellation and reads after restart.
 
 `test/session-turns.test.ts` covers session-scoped retries, exclusive replay, terminal-only history, crash recovery and headless model requests including their stable prefix.
 

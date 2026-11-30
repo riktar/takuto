@@ -1,0 +1,181 @@
+openapi: 3.1.0
+info:
+  title: Takuto text Responses API
+  version: 1.0.0
+  description: Non-streaming text generation with the server-configured provider. Separate from the native runs API.
+servers:
+  - url: http://127.0.0.1:3000/v1
+security:
+  - ClientBearer: []
+paths:
+  /responses:
+    parameters:
+      - $ref: '#/components/parameters/Workspace'
+    post:
+      operationId: createResponse
+      summary: Generate text and return the terminal response
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Optional workspace-local retry key. Reuse with the same JSON object to recover the same response. Omit for a fresh generation.
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        description: Maximum 65536 bytes. Unsupported fields are rejected before admission, never silently ignored.
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Create'}
+            example: {model: configured-model, input: Say hello}
+      responses:
+        '200': {$ref: '#/components/responses/Response'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/ModelNotFound'}
+        '409': {$ref: '#/components/responses/Error'}
+        '413': {$ref: '#/components/responses/Error'}
+        '415': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /responses/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Workspace'
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: retrieveResponse
+      summary: Read current committed output without invoking a provider
+      responses:
+        '200': {$ref: '#/components/responses/Response'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Unknown'}
+        default: {$ref: '#/components/responses/Error'}
+  /responses/{id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/Workspace'
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: cancelResponse
+      summary: Cancel an active generation or return its unchanged terminal response
+      responses:
+        '200': {$ref: '#/components/responses/Response'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Unknown'}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    ClientBearer: {type: http, scheme: bearer}
+  parameters:
+    Workspace:
+      name: X-Takuto-Workspace
+      in: header
+      description: May be omitted only for a token with exactly one workspace grant. An explicit selection must be authorized.
+      schema: {type: string}
+    Id: {name: id, in: path, required: true, schema: {type: string}}
+  schemas:
+    Create:
+      type: object
+      required: [model, input]
+      additionalProperties: false
+      properties:
+        model: {type: string, minLength: 1, description: Exact server-configured model ID.}
+        instructions: {type: string, description: Prepended as a system message.}
+        max_output_tokens: {type: integer, minimum: 1, maximum: 9007199254740991, default: 1024}
+        stream: {const: false}
+        input:
+          oneOf:
+            - {type: string}
+            - type: array
+              minItems: 1
+              items:
+                type: object
+                required: [role, content]
+                additionalProperties: false
+                properties:
+                  type: {const: message}
+                  role: {enum: [user, assistant, system, developer], description: Developer instructions use the system role in the model request.}
+                  content:
+                    oneOf:
+                      - {type: string}
+                      - type: array
+                        minItems: 1
+                        description: Text parts are concatenated in order without inserting separators.
+                        items:
+                          type: object
+                          additionalProperties: false
+                          required: [type, text]
+                          properties:
+                            type: {const: input_text}
+                            text: {type: string}
+    Response:
+      type: object
+      required: [id, object, created_at, model, status, error, output]
+      properties:
+        id: {type: string}
+        object: {const: response}
+        created_at: {type: integer, description: Unix timestamp in seconds at admission.}
+        model: {type: string}
+        status: {enum: [in_progress, completed, cancelled, failed]}
+        error:
+          oneOf:
+            - {type: 'null'}
+            - type: object
+              required: [code, message]
+              properties: {code: {const: server_error}, message: {type: string}}
+        output:
+          type: array
+          maxItems: 1
+          description: One message for a completed response. Non-completed responses can have partial or no text. No usage report is available.
+          items:
+            type: object
+            required: [id, type, role, status, content]
+            properties:
+              id: {type: string}
+              type: {const: message}
+              role: {const: assistant}
+              status: {enum: [in_progress, completed, incomplete]}
+              content:
+                type: array
+                minItems: 1
+                maxItems: 1
+                items:
+                  type: object
+                  required: [type, text, annotations]
+                  properties: {type: {const: output_text}, text: {type: string}, annotations: {type: array, maxItems: 0}}
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [message, type, param, code]
+          properties:
+            message: {type: string}
+            type: {enum: [invalid_request_error, authentication_error, permission_error, server_error]}
+            param: {type: [string, 'null'], description: Offending field path when applicable.}
+            code: {type: [string, 'null']}
+  responses:
+    Response:
+      description: Journal-backed response in the authorized workspace.
+      headers: &headers
+        x-request-id: {required: true, schema: {type: string, format: uuid}}
+        Cache-Control: {required: true, schema: {const: 'private, no-store'}}
+      content: {application/json: {schema: {$ref: '#/components/schemas/Response'}}}
+    Error:
+      description: Invalid request, workspace denial, key conflict, body too large, wrong media type, unavailable provider or internal failure as indicated by HTTP status.
+      headers: *headers
+      content: &errorContent
+        application/json: {schema: {$ref: '#/components/schemas/Error'}}
+    Unauthorized:
+      description: Missing or invalid Bearer token. The server also returns WWW-Authenticate Bearer.
+      headers: *headers
+      content: *errorContent
+    ModelNotFound:
+      description: The requested model does not match TAKUTO_MODEL. Type invalid_request_error, param model, code model_not_found. No provider call.
+      headers: *headers
+      content: *errorContent
+    Unknown:
+      description: Unknown response, native-only run, or response outside this workspace. Indistinguishable to the caller.
+      headers: *headers
+      content: *errorContent

@@ -1,6 +1,6 @@
 # Remote runs API v1
 
-[OpenAPI specification 1.2.0](openapi-v1.yaml) defines the public wire contract. A run belongs to the server, not its connection. Clients, including a future interactive CLI, use the same HTTP commands and UTF-8 Server-Sent Events (SSE); they do not import runtime code. A run is a unit of work, not a model completion. This is not an OpenAI-compatible API.
+[OpenAPI specification 1.2.0](openapi-v1.yaml) defines the native runs wire contract. A run belongs to the server, not its connection. Clients, including a future interactive CLI, use the same HTTP commands and UTF-8 Server-Sent Events (SSE); they do not import runtime code. A run is a unit of work, not a model completion. For text generation with an OpenAI SDK, use the separate [Responses subset](#use-the-openai-responses-sdk).
 
 ## Start the self-hosted reference
 
@@ -12,7 +12,32 @@ npm run build
 node dist/cli.js serve-reference
 ```
 
-Use the base URL printed by the command (default `http://127.0.0.1:3000/v1`; `TAKUTO_PORT=0` selects an available port). The reference binds only to IPv4 loopback. It is for local interoperability tests: it records opaque commands without executing them. Only explicit `generate` and `turn` commands invoke the configured model. Each request needs a Bearer token and an authorized workspace. A run ID is not a credential. The server persists acknowledged runs, keys and events in `TAKUTO_DATA_DIR` (default `.takuto` in the working directory). Mount that directory on a single local volume and reuse it on restart; SQLite manages its WAL files there. Do not expose the server to an untrusted network.
+Use the base URL printed by the command (default `http://127.0.0.1:3000/v1`; `TAKUTO_PORT=0` selects an available port). The reference binds only to IPv4 loopback. It is for local interoperability tests: it records opaque commands without executing them. The native `generate` and `turn` commands and the Responses create endpoint invoke the configured model. Each request needs a Bearer token and an authorized workspace. A run ID is not a credential. The server persists acknowledged runs, keys and events in `TAKUTO_DATA_DIR` (default `.takuto` in the working directory). Mount that directory on a single local volume and reuse it on restart; SQLite manages its WAL files there. Do not expose the server to an untrusted network.
+
+## Use the OpenAI Responses SDK
+
+Configure a [server-side model](model-adapters.md#server-configuration). In a client with the official JavaScript `openai` package installed:
+
+```js
+import OpenAI from 'openai';
+
+const client = new OpenAI({
+  baseURL: 'http://127.0.0.1:3000/v1',
+  apiKey: process.env.TAKUTO_TOKEN, // client token, not the provider credential
+  defaultHeaders: {'X-Takuto-Workspace': 'demo'},
+});
+const result = await client.responses.create({
+  model: process.env.TAKUTO_MODEL, // exact model ID configured by the operator
+  input: 'Say hello',
+});
+console.log(result.output_text);
+```
+
+`POST /responses` waits for a terminal run and returns JSON, not SSE. `input` can instead be an ordered array of text messages; `instructions` becomes the leading system message. `max_output_tokens` defaults to 1,024. Omit the workspace header only if the token has exactly one grant. If retrying a create after a timeout, send the same `Idempotency-Key` and JSON body; omitting the key requests a new run.
+
+`GET /responses/{id}` returns committed output, even after restart. `POST /responses/{id}/cancel` cancels active work and returns terminal state; repeating it leaves that state unchanged. Response IDs are also native run IDs. Native-only, unknown and foreign IDs yield the same 404 on Responses. A failed or cancelled generation may contain partial text; check `status` before treating it as a completed answer.
+
+See the [Responses OpenAPI contract](openapi-openai-compat.yaml) for the accepted fields. There is no streaming, conversation state, tool calling, structured output, sampling control or usage report here, and no `/chat/completions` route. Unsupported fields return 400 with `error.param`; a different model returns `404 model_not_found`. HTTP errors here use `{error:{message,type,param,code}}`, and every response carries `x-request-id`. Native endpoints retain their original error format.
 
 ## Try a disconnection (POSIX shell and curl)
 

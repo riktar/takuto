@@ -29,5 +29,7 @@ updates docs and tests).
 - [Single-node persistence](persistence.md) — volume setup, atomic writes and task leases.
 - [Remote runs API](remote-api.md) — self-hosted examples, conversational sessions, retries and cursor recovery.
 - [OpenAPI v1](openapi-v1.yaml) — versioned HTTP and SSE contract for independent clients.
+- [Text Responses OpenAPI](openapi-openai-compat.yaml) - request, response and error schemas for the OpenAI-compatible subset.
+- [Decision 0002: OpenAI-compatible surface](decisions/0002-openai-compatible-surface.md) - scope, validation, isolation and durable response identity.
 - [Testing strategy](testing-strategy.md) — clean setup, TSX test execution, and checks.
 - [Decision 0001: Stack](decisions/0001-stack.md) — Node.js, TypeScript, Ink, and tooling choices.

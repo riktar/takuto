@@ -1,9 +1,11 @@
+import {randomUUID} from 'node:crypto';
 import {serve} from '@hono/node-server';
 import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {streamSSE} from 'hono/streaming';
 import {configuredProvider, providerSecrets, generationRequest, Generations, GenerationDisabled, InvalidGeneration} from './generation.js';
 import {InvalidTurn, SessionBusy, UnknownSession, type ResolveAgent} from './session-turn.js';
+import {responsesApi, responseError} from './responses.js';
 import {RunStore} from './run-store.js';
 
 import {loadAccess, workspaceDirectory} from './workspace-access.js';
@@ -17,6 +19,29 @@ function workspaceApi(directory:string, provider:ReturnType<typeof configuredPro
     observers.delete(id);
   };
   const generations = new Generations(runs,notify,providerSecrets(process.env),resolveAgent);
+  function cancel(id: string) {
+    const run = runs.cancel(id);
+    if (run) { generations.cancel(id); notify(id); }
+    return run;
+  }
+  function wait(id: string, signal: AbortSignal) {
+    return new Promise<void>(resolve => {
+      if (signal.aborted) return resolve();
+      const listeners = observers.get(id) ?? new Set<() => void>();
+      const wake = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort',wake);
+        listeners.delete(wake);
+        if (!listeners.size) observers.delete(id);
+        resolve();
+      };
+      // A separate worker can commit without a local notification.
+      const timer = setTimeout(wake,250);
+      signal.addEventListener('abort',wake,{once:true});
+      listeners.add(wake); observers.set(id,listeners);
+    });
+  }
+  app.route('/responses',responsesApi(runs,generations,provider,process.env.TAKUTO_MODEL,cancel,wait));
   const unknownRun = {error: 'Unknown run'};
 
   app.post('/runs', bodyLimit({maxSize: 65536, onError: c => c.json({error: 'Command exceeds 64 KiB'}, 413)}), async c => {
@@ -29,16 +54,11 @@ function workspaceApi(directory:string, provider:ReturnType<typeof configuredPro
     let command: unknown;
     try { command = JSON.parse(text); } catch { return c.json({error: 'Expected a JSON object'}, 400); }
     if (!command || typeof command !== 'object' || Array.isArray(command)) return c.json({error: 'Expected a JSON object'}, 400);
-    let request: ReturnType<typeof generationRequest>;
     let result: ReturnType<RunStore['start']>;
     try {
       result = 'type' in command && command.type === 'turn'
         ? generations.startTurn(key,command,provider)
-        : runs.start(key, text, () => {
-          request = generationRequest(command);
-          if (request && !provider) throw new GenerationDisabled('Generation is not configured');
-          return request !== undefined;
-        });
+        : generations.start(key,text,provider,() => generationRequest(command));
     } catch (error) {
       if (error instanceof SessionBusy) return c.json({error:error.message},409);
       if (error instanceof UnknownSession) return c.json({error:error.message},404);
@@ -50,7 +70,6 @@ function workspaceApi(directory:string, provider:ReturnType<typeof configuredPro
     if (result.created) {
       const {id} = result.snapshot;
       c.header('Location', `/v1/runs/${id}`);
-      if (request && provider) void generations.run(id,provider,request).catch(() => console.error('Unable to persist generation outcome'));
     }
     return c.json(result.snapshot, result.created ? 201 : 200);
   });
@@ -98,10 +117,8 @@ function workspaceApi(directory:string, provider:ReturnType<typeof configuredPro
 
   app.post('/runs/:id/cancel', c => {
     const id = c.req.param('id');
-    const run = runs.cancel(id);
+    const run = cancel(id);
     if (!run) return c.json(unknownRun, 404);
-    generations.cancel(id);
-    notify(id);
     return c.json(run);
   });
 
@@ -115,8 +132,8 @@ function workspaceApi(directory:string, provider:ReturnType<typeof configuredPro
     if (cursor === run.lastEventId && run.status !== 'accepted') return c.body(null, 204);
 
     return streamSSE(c, async stream => {
-      let wake: (() => void) | undefined;
-      stream.onAbort(() => wake?.());
+      const disconnect = new AbortController();
+      stream.onAbort(() => disconnect.abort());
       await stream.write(': connected\n\n');
       while (!stream.aborted) {
         const next = runs.next(id, cursor);
@@ -126,21 +143,7 @@ function workspaceApi(directory:string, provider:ReturnType<typeof configuredPro
           if (next.terminal) return;
         } else {
           // No await between checking the journal and subscribing to its next append.
-          await new Promise<void>(resolve => {
-            // A separate worker can commit a terminal event without a local notification.
-            const listeners = observers.get(id) ?? new Set();
-            const onChange = () => {
-              clearTimeout(timer);
-              listeners.delete(onChange);
-              if (!listeners.size) observers.delete(id);
-              resolve();
-            };
-            const timer = setTimeout(onChange, 250);
-            wake = onChange;
-            listeners.add(onChange);
-            observers.set(id, listeners);
-          });
-          wake = undefined;
+          await wait(id,disconnect.signal);
         }
       }
     });
@@ -157,10 +160,18 @@ export function serveReference(resolveAgent?:(workspace:string,agentId:string)=>
   const spaces = new Map([...access.workspaces.keys()].map(name => [name,workspaceApi(workspaceDirectory(root,name),provider,resolveAgent ? id=>resolveAgent(name,id) : undefined)]));
   serve({hostname:'127.0.0.1',port:Number(process.env.TAKUTO_PORT ?? 3000),async fetch(request) {
     const membership = access.authenticate(request.headers.get('Authorization'));
-    const workspace = request.headers.get('X-Takuto-Workspace');
-    if (!membership) return Response.json({error:'Authentication required'},{status:401,headers:{'WWW-Authenticate':'Bearer'}});
-    if (!workspace || !membership.has(workspace)) return Response.json({error:'Workspace access denied'},{status:403});
-    const response=await spaces.get(workspace)!.app.fetch(request);
+    const path = new URL(request.url).pathname;
+    const compat = path === '/v1/responses' || path.startsWith('/v1/responses/');
+    const workspace = request.headers.get('X-Takuto-Workspace') ?? (compat && membership?.size === 1 ? membership.values().next().value : undefined);
+    let response: Response;
+    if (!membership || !workspace || !membership.has(workspace)) {
+      const status = membership ? 403 : 401;
+      const message = membership ? 'Workspace access denied' : 'Authentication required';
+      response = compat ? responseError(status,message) : Response.json({error:message},{status});
+      if (!membership) response.headers.set('WWW-Authenticate','Bearer');
+      if (!compat) return response;
+    } else response = await spaces.get(workspace)!.app.fetch(request);
+    if (compat) response.headers.set('x-request-id',randomUUID());
     response.headers.set('Cache-Control','private, no-store');
     return response;
   }}, info => console.log(`http://127.0.0.1:${info.port}/v1`)).once('close',() => { for (const space of spaces.values()) space.close(); });
