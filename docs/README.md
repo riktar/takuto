@@ -27,7 +27,7 @@ updates docs and tests).
 - [Run coordination](run-coordination.md) - child context, shared limits, terminal results and cancellation.
 - [Workspace executor pool](executor-pool.md) - concurrency, lease recovery and per-attempt usage.
 - [Single-node persistence](persistence.md) — volume setup, atomic writes and task leases.
-- [Remote runs API](remote-api.md) — self-hosted example, retries and cursor recovery.
+- [Remote runs API](remote-api.md) — self-hosted examples, conversational sessions, retries and cursor recovery.
 - [OpenAPI v1](openapi-v1.yaml) — versioned HTTP and SSE contract for independent clients.
 - [Testing strategy](testing-strategy.md) — clean setup, TSX test execution, and checks.
 - [Decision 0001: Stack](decisions/0001-stack.md) — Node.js, TypeScript, Ink, and tooling choices.

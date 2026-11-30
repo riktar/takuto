@@ -12,9 +12,17 @@ Node's built-in SQLite driver uses write-ahead logging (WAL) with full synchroni
 
 ## Generation recovery
 
-For a generate command the acceptance transaction also marks the generation active. Each assistant text fragment commits before SSE readers are notified. The run journal combines the original acceptance/cancellation rows and the new generation events without renumbering existing cursors. Finishing a generation removes its active marker and records its outcome atomically, fencing late model output. The public terminal event commits with the last outstanding work; a finished generation waiting for tasks is not restarted.
+For a generate or turn command the acceptance transaction also marks the generation active. Each assistant text fragment commits before SSE readers are notified. The run journal combines the original acceptance/cancellation rows and the new generation events without renumbering existing cursors. Finishing a generation removes its active marker and records its outcome atomically, fencing late model output. The public terminal event commits with the last outstanding work; a finished generation waiting for tasks is not restarted.
 
 At HTTP startup, only generations still marked active are marked failed. A crash can happen on either side of a billable provider call, so recovery preserves the confirmed prefix and never reissues the request. Older opaque commands have no marker and are never interpreted as unfinished generation.
+
+## Conversation sessions
+
+Session admission uses the same SQLite writer lock as run acceptance. It binds a new session to an agent or checks that the last run in the existing session is terminal. The session binding, turn position, scoped retry key, generation marker and acceptance event commit together. Retries are checked before model availability or session occupancy. Concurrent requests cannot both append against the same prefix.
+
+History is a projection, not a second journal. Each completed run supplies the original user text from its immutable command and the joined assistant deltas in event order, including an empty answer if no text was emitted. Reading only runs with a committed completion event also handles generations awaiting worker tasks: failure or cancellation can never expose half a pair. Prompt and memory resolved for the model are not stored as conversation turns.
+
+On first upgraded open, existing keys are copied to the workspace scope of `run_keys` under the schema lock. No public ID, command, event or cursor is rewritten. All writers must use the upgraded version; an old server does not understand the scoped keys. Back up the volume before upgrading, and restore the backup rather than downgrading in place.
 
 ## Upgrade the public journal
 

@@ -1,6 +1,7 @@
 import {Ajv} from 'ajv';
 import type {ModelProvider, ModelRequest} from './model.js';
 import {createProvider, type Adapter} from './provider-adapters.js';
+import {modelTurn, type ResolveAgent} from './session-turn.js';
 import type {RunStore} from './run-store.js';
 
 const credentialVariables = {openai:'OPENAI_API_KEY', anthropic:'ANTHROPIC_API_KEY', gemini:'GEMINI_API_KEY', openrouter:'OPENROUTER_API_KEY'} satisfies Record<Adapter,string>;
@@ -34,7 +35,20 @@ export function generationRequest(command: object): ModelRequest | undefined {
 /** The run owns its provider call. SSE observers only read committed events. */
 export class Generations {
   private readonly active = new Map<string,AbortController>();
-  constructor(private readonly store: RunStore, private readonly wake: (id:string) => void, private readonly secrets: readonly string[] = []) {}
+  constructor(private readonly store: RunStore, private readonly wake: (id:string) => void, private readonly secrets: readonly string[] = [], private readonly resolveAgent:ResolveAgent = () => ({})) {}
+
+  /** Shared by HTTP and trusted workspace jobs. Only the winner of admission invokes the provider. */
+  startTurn(key:string,command:object,provider:ModelProvider|undefined) {
+    let request:ModelRequest|undefined;
+    const result=this.store.startTurn(key,command,(turn,agentId,history)=>{
+      if (!provider) throw new GenerationDisabled('Generation is not configured');
+      request=modelTurn(turn,history,this.resolveAgent(agentId));
+    });
+    if (result?.created && request && provider) {
+      void this.run(result.snapshot.id,provider,request).catch(()=>console.error('Unable to persist turn outcome'));
+    }
+    return result;
+  }
 
   async run(id: string, provider: ModelProvider, request: ModelRequest) {
     const controller = new AbortController();

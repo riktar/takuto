@@ -1,6 +1,6 @@
 # Remote runs API v1
 
-[OpenAPI specification 1.1.0](openapi-v1.yaml) defines the public wire contract. A run belongs to the server, not its connection. Clients, including a future interactive CLI, use the same HTTP commands and UTF-8 Server-Sent Events (SSE); they do not import runtime code. A run is a unit of work, not a model completion. This is not an OpenAI-compatible API.
+[OpenAPI specification 1.2.0](openapi-v1.yaml) defines the public wire contract. A run belongs to the server, not its connection. Clients, including a future interactive CLI, use the same HTTP commands and UTF-8 Server-Sent Events (SSE); they do not import runtime code. A run is a unit of work, not a model completion. This is not an OpenAI-compatible API.
 
 ## Start the self-hosted reference
 
@@ -12,7 +12,7 @@ npm run build
 node dist/cli.js serve-reference
 ```
 
-Use the base URL printed by the command (default `http://127.0.0.1:3000/v1`; `TAKUTO_PORT=0` selects an available port). The reference binds only to IPv4 loopback. It is for local interoperability tests: it records opaque commands without executing them. Only an explicit `generate` command invokes the configured model. Each request needs a Bearer token and an authorized workspace. A run ID is not a credential. The server persists acknowledged runs, keys and events in `TAKUTO_DATA_DIR` (default `.takuto` in the working directory). Mount that directory on a single local volume and reuse it on restart; SQLite manages its WAL files there. Do not expose the server to an untrusted network.
+Use the base URL printed by the command (default `http://127.0.0.1:3000/v1`; `TAKUTO_PORT=0` selects an available port). The reference binds only to IPv4 loopback. It is for local interoperability tests: it records opaque commands without executing them. Only explicit `generate` and `turn` commands invoke the configured model. Each request needs a Bearer token and an authorized workspace. A run ID is not a credential. The server persists acknowledged runs, keys and events in `TAKUTO_DATA_DIR` (default `.takuto` in the working directory). Mount that directory on a single local volume and reuse it on restart; SQLite manages its WAL files there. Do not expose the server to an untrusted network.
 
 ## Try a disconnection (POSIX shell and curl)
 
@@ -60,6 +60,30 @@ request -N "$api/runs/$id/events"
 The stream starts with `run.accepted`. For each `assistant.delta`, append its JSON `text` to the displayed answer and save its event ID. Text fragments are not necessarily words or tokens. Disconnecting stops observation, not generation. Reconnect with `Last-Event-ID` to receive only missing fragments. The snapshot reports status and cursor, not the answer: replay from 0 to rebuild it. The public stream carries no prompt, provider frames, reasoning fields or usage metrics.
 
 `run.completed` marks the end of the run. If a worker also submitted tasks, the terminal event waits for them. Cancellation, upstream failure or a server restart can leave a partial answer; the journal retains it followed by `run.cancelled` or `run.failed`. Recovery does not retry the provider. Cancellation cannot reverse work already billed. Only use a new start key when you intend another generation.
+
+## Open and continue a conversation
+
+Post a turn to `POST /runs` with the same authorization, JSON content type and idempotency header as above. Open a session and accept its first turn together:
+
+~~~json
+{"type":"turn","session":{"mode":"new","agentId":"writer"},"text":"Suggest a title.","maxOutputTokens":64}
+~~~
+
+Save both IDs from the response: `id` identifies this run and its SSE cursor; `sessionId` identifies the conversation. Read `GET /sessions/{sessionId}` for its immutable agent reference and ordered `messages` (user/assistant pairs). To continue, send a fresh turn key:
+
+~~~json
+{"type":"turn","session":{"mode":"continue","sessionId":"<sessionId>"},"text":"Make it shorter.","maxOutputTokens":32}
+~~~
+
+**There is no default session mode.** Missing selection, client-supplied history, agent override on continuation or cache hints return 400. The server builds the request from the agent's system prompt and memory (if configured), every completed pair, and the new text. Only the preceding prefix is marked stable. There is no automatic truncation or summarization. A missing or foreign session returns 404 inside an authorized workspace.
+
+The opening key is workspace-wide so a client can recover a lost session ID. Each turn key is reserved within its session; the same continuation key can be used in different sessions. Retrying an identical start returns 200 with the original run and its current state, even if generation is now disabled. Changing a command under its key returns 409. Another distinct turn in the same session also returns 409 while the previous run is nonterminal: wait for its terminal event, then retry. A rejected new turn does not consume its key.
+
+Turn streams use the existing run events and exclusive cursor. Only `run.completed` makes the pair visible in history. Cancelled, failed or interrupted runs retain their streamed fragments in the journal but contribute neither message to later turns. Session history does not expose agent prompt or memory. Workspace members can read the conversation; do not include credentials in messages.
+
+### Start a turn without a client
+
+A trusted scheduling callback can call `Generations.startTurn(key, command, provider)` in the workspace runtime with the same command object. Reuse a stable key per scheduled occurrence. It returns the admission immediately; keep the runtime and store alive while the provider streams. No observer or HTTP round-trip is required. Configure its synchronous, workspace-local agent resolver as the fourth constructor argument; it returns optional `systemPrompt` and `memoryContext` strings. For an embedded HTTP server, `serveReference(resolveAgent)` passes the selected workspace and bound agent ID to the resolver. The CLI has no resolver configured and uses conversation history alone. Agent definitions and a wall-clock scheduler are not included.
 
 ## List runs and resume polling
 

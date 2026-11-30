@@ -6,10 +6,13 @@ import {isDeepStrictEqual} from 'node:util';
 import {coordinationSchema, RunCoordinator} from './run-coordinator.js';
 import {appendReadyOutcome, installJournal} from './run-journal.js';
 import {installRunOrder, listRuns} from './run-list.js';
+import {installSessions, InvalidTurn, parseTurn, readSession, SessionBusy, UnknownSession, type Turn} from './session-turn.js';
+import type {ModelRequest} from './model.js';
 import {queueSchema, TaskQueue} from './task-queue.js';
 import {transaction} from './transaction.js';
 
 export type Snapshot = {id: string; status: 'accepted' | 'cancelled' | 'completed' | 'failed'; lastEventId: number};
+type Admission = {created:boolean; snapshot:Snapshot & {sessionId?:string}};
 
 export class RunStore {
   private readonly db: DatabaseSync;
@@ -36,6 +39,7 @@ export class RunStore {
         installJournal(this.db);
         installRunOrder(this.db);
         this.db.exec(coordinationSchema);
+        installSessions(this.db);
       });
       this.coordination = new RunCoordinator(this.db);
       this.tasks = new TaskQueue(this.db);
@@ -64,19 +68,65 @@ export class RunStore {
     return {lastEventId, kind:String(row.kind), data, terminal:row.status !== 'accepted'};
   }
 
+  private prior(scope:string,key:string) {
+    return this.db.prepare(`SELECT r.id,r.command,t.sessionId FROM run_keys k JOIN runs r ON r.id=k.runId
+      LEFT JOIN session_turns t ON t.runId=r.id WHERE k.scope=? AND k.key=?`).get(scope,key);
+  }
+
+  private recover(prior:NonNullable<ReturnType<RunStore['prior']>>,command:unknown):Admission|undefined {
+    if (!isDeepStrictEqual(JSON.parse(String(prior.command)),command)) return undefined;
+    const snapshot=this.current(String(prior.id))!;
+    return {created:false,snapshot:prior.sessionId ? {...snapshot,sessionId:String(prior.sessionId)} : snapshot};
+  }
+
+  /** Called under the writer lock. The old unique key column is now only a storage identifier. */
+  private accept(scope:string,key:string,commandText:string,generation:boolean) {
+    const id = randomUUID();
+    let storageKey:string=id;
+    while (this.db.prepare('SELECT 1 FROM runs WHERE key=?').get(storageKey)) storageKey=randomUUID();
+    this.db.prepare('INSERT INTO runs(id,key,command) VALUES(?,?,?)').run(id,storageKey,commandText);
+    this.db.prepare('INSERT INTO run_keys VALUES(?,?,?)').run(scope,key,id);
+    this.db.prepare("INSERT INTO run_events VALUES(?,1,'accepted')").run(id);
+    if (generation) this.db.prepare('INSERT INTO active_generations VALUES(?)').run(id);
+    return this.current(id)!;
+  }
+
   start(key: string, commandText: string, isNewGeneration?: () => boolean) {
     return transaction(this.db, () => {
-      const prior = this.db.prepare('SELECT id, command FROM runs WHERE key=?').get(key);
-      if (prior) {
-        if (!isDeepStrictEqual(JSON.parse(String(prior.command)), JSON.parse(commandText))) return undefined;
-        return {created: false, snapshot: this.current(String(prior.id))!};
+      const prior=this.prior('',key);
+      if (prior) return this.recover(prior,JSON.parse(commandText));
+      return {created:true,snapshot:this.accept('',key,commandText,isNewGeneration?.() ?? false)};
+    });
+  }
+
+  session(id:string) { return readSession(this.db,id); }
+
+  startTurn(key:string,command:object,prepare:(turn:Turn,agentId:string,history:ModelRequest['messages'])=>void):Admission|undefined {
+    return transaction(this.db,()=>{
+      if (!key) throw new InvalidTurn('Idempotency-Key is required');
+      const global=this.prior('',key);
+      // An old opaque command can have the newly reserved type, even with an invalid shape.
+      if (global && !global.sessionId) {
+        const legacy=this.recover(global,command);
+        if (legacy) return legacy;
       }
-      const generation = isNewGeneration?.();
-      const id = randomUUID();
-      this.db.prepare('INSERT INTO runs(id,key,command) VALUES(?,?,?)').run(id, key, commandText);
-      this.db.prepare("INSERT INTO run_events VALUES(?,1,'accepted')").run(id);
-      if (generation) this.db.prepare('INSERT INTO active_generations VALUES(?)').run(id);
-      return {created: true, snapshot: this.current(id)!};
+      const turn=parseTurn(command);
+      const opening=turn.session.mode==='new';
+      const sessionId=turn.session.mode==='continue' ? turn.session.sessionId : randomUUID();
+      const prior=opening ? global : this.prior(sessionId,key);
+      if (prior) return this.recover(prior,command);
+      if (turn.session.mode==='new') this.db.prepare('INSERT INTO sessions VALUES(?,?)').run(sessionId,turn.session.agentId);
+      else {
+        const last=this.db.prepare('SELECT runId FROM session_turns WHERE sessionId=? ORDER BY position DESC LIMIT 1').get(sessionId);
+        if (!last) throw new UnknownSession('Unknown session');
+        if (this.current(String(last.runId))!.status==='accepted') throw new SessionBusy('Session already has an active turn');
+      }
+      const session=this.session(sessionId)!;
+      prepare(turn,session.agentId,session.messages);
+      const snapshot=this.accept(sessionId,key,JSON.stringify(command),true);
+      if (opening) this.db.prepare('INSERT INTO run_keys VALUES(?,?,?)').run('',key,snapshot.id);
+      this.db.prepare('INSERT INTO session_turns(sessionId,runId) VALUES(?,?)').run(sessionId,snapshot.id);
+      return {created:true,snapshot:{...snapshot,sessionId}};
     });
   }
 

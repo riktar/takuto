@@ -60,6 +60,8 @@ HTTP chunk boundaries.
 
 `test/generation.test.ts` exercises the HTTP-to-provider path offline. The child process uses the OpenRouter adapter with a controlled fetch stream: the test withholds the final fragment until the client has observed the first one. It checks the call count across retry and reconnect, cancellation, failure, crash recovery and replay of a pre-generation database. No provider billing or live credentials are tested.
 
+`test/session-turns.test.ts` covers session-scoped retries, exclusive replay, terminal-only history, crash recovery and headless model requests including their stable prefix.
+
 `test/run-monitoring.test.ts` checks listing across an upgrade, restart and concurrent arrivals between pages, status filtering, authorization and the public projection of recorded attempt usage.
 
 ## Core adapter tests

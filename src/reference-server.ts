@@ -3,11 +3,12 @@ import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {streamSSE} from 'hono/streaming';
 import {configuredProvider, providerSecrets, generationRequest, Generations, GenerationDisabled, InvalidGeneration} from './generation.js';
+import {InvalidTurn, SessionBusy, UnknownSession, type ResolveAgent} from './session-turn.js';
 import {RunStore} from './run-store.js';
 
 import {loadAccess, workspaceDirectory} from './workspace-access.js';
 
-function workspaceApi(directory:string, provider:ReturnType<typeof configuredProvider>) {
+function workspaceApi(directory:string, provider:ReturnType<typeof configuredProvider>, resolveAgent?:ResolveAgent) {
   const app = new Hono().basePath('/v1');
   const runs = new RunStore(directory);
   const observers = new Map<string, Set<() => void>>();
@@ -15,7 +16,7 @@ function workspaceApi(directory:string, provider:ReturnType<typeof configuredPro
     for (const wake of observers.get(id) ?? []) wake();
     observers.delete(id);
   };
-  const generations = new Generations(runs,notify,providerSecrets(process.env));
+  const generations = new Generations(runs,notify,providerSecrets(process.env),resolveAgent);
   const unknownRun = {error: 'Unknown run'};
 
   app.post('/runs', bodyLimit({maxSize: 65536, onError: c => c.json({error: 'Command exceeds 64 KiB'}, 413)}), async c => {
@@ -31,13 +32,17 @@ function workspaceApi(directory:string, provider:ReturnType<typeof configuredPro
     let request: ReturnType<typeof generationRequest>;
     let result: ReturnType<RunStore['start']>;
     try {
-      result = runs.start(key, text, () => {
-        request = generationRequest(command);
-        if (request && !provider) throw new GenerationDisabled('Generation is not configured');
-        return request !== undefined;
-      });
+      result = 'type' in command && command.type === 'turn'
+        ? generations.startTurn(key,command,provider)
+        : runs.start(key, text, () => {
+          request = generationRequest(command);
+          if (request && !provider) throw new GenerationDisabled('Generation is not configured');
+          return request !== undefined;
+        });
     } catch (error) {
-      if (error instanceof InvalidGeneration) return c.json({error: error.message}, 400);
+      if (error instanceof SessionBusy) return c.json({error:error.message},409);
+      if (error instanceof UnknownSession) return c.json({error:error.message},404);
+      if (error instanceof InvalidTurn || error instanceof InvalidGeneration) return c.json({error: error.message}, 400);
       if (error instanceof GenerationDisabled) return c.json({error: error.message}, 503);
       throw error;
     }
@@ -48,6 +53,11 @@ function workspaceApi(directory:string, provider:ReturnType<typeof configuredPro
       if (request && provider) void generations.run(id,provider,request).catch(() => console.error('Unable to persist generation outcome'));
     }
     return c.json(result.snapshot, result.created ? 201 : 200);
+  });
+
+  app.get('/sessions/:id', c => {
+    const session=runs.session(c.req.param('id'));
+    return session ? c.json(session) : c.json({error:'Unknown session'},404);
   });
 
   app.get('/runs', c => {
@@ -140,11 +150,11 @@ function workspaceApi(directory:string, provider:ReturnType<typeof configuredPro
   return {app, close() { generations.close(); runs.close(); }};
 }
 
-export function serveReference() {
+export function serveReference(resolveAgent?:(workspace:string,agentId:string)=>ReturnType<ResolveAgent>) {
   const access = loadAccess(process.env.TAKUTO_ACCESS_FILE);
   const provider = configuredProvider(process.env);
   const root = process.env.TAKUTO_DATA_DIR ?? '.takuto';
-  const spaces = new Map([...access.workspaces.keys()].map(name => [name,workspaceApi(workspaceDirectory(root,name),provider)]));
+  const spaces = new Map([...access.workspaces.keys()].map(name => [name,workspaceApi(workspaceDirectory(root,name),provider,resolveAgent ? id=>resolveAgent(name,id) : undefined)]));
   serve({hostname:'127.0.0.1',port:Number(process.env.TAKUTO_PORT ?? 3000),async fetch(request) {
     const membership = access.authenticate(request.headers.get('Authorization'));
     const workspace = request.headers.get('X-Takuto-Workspace');

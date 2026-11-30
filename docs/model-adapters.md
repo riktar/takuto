@@ -1,6 +1,6 @@
 # Selecting a model adapter
 
-Takuto has four built-in HTTP adapters and a deterministic simulator. This is a programmatic core API, not a CLI switch. The reference HTTP server invokes a model only for a new explicit `generate` command. The composition site supplies an adapter ID, model ID and API key; `runModel` accepts any `ModelProvider` and never selects a vendor. Keep credentials in server configuration, not run commands or the task journal.
+Takuto has four built-in HTTP adapters and a deterministic simulator. This is a programmatic core API, not a CLI switch. The reference HTTP server invokes a model only for a new explicit `generate` or `turn` command. The composition site supplies an adapter ID, model ID and API key; `runModel` accepts any `ModelProvider` and never selects a vendor. Keep credentials in server configuration, not run commands or the task journal.
 
 After `npm run build`, this example runs from the repository root without credentials or network access:
 
